@@ -1,0 +1,10 @@
+{
+  "command": "node",
+  "args": ["main.mjs"],
+  "restart_policy": "always",
+  "display_name": "第三方模型",
+  "description": "管理第三方模型与参数，直接加入原会话底部模型列表，无需退出重启。",
+  "has_web_ui": true,
+  "agent_permissions": {"allows_user_interactions": false},
+  "ui_config": {"display_name":"第三方模型","views":[{"path":"/","entrypoint":"SIDECAR_UI_ENTRYPOINT_AUX_PANE","title":"第三方模型"}]}
+}

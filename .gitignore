@@ -1,0 +1,15 @@
+node_modules/
+plugin_data/
+connections.json
+runtime.json
+native-settings.json
+native-sessions.json
+native-executor-sessions.json
+native-slots.json
+native-signatures.json
+usage-ledger.json
+daemon.lock
+*.tmp
+*.log
+.DS_Store
+Thumbs.db

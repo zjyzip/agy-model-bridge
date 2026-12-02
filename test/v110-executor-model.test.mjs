@@ -1,0 +1,538 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {createServer} from 'node:http';
+import {mkdtempSync, rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+
+const tempRoot = mkdtempSync(join(tmpdir(), 'agy-v110-executor-'));
+process.env.AGY_MODEL_BRIDGE_TEST_ROOT = tempRoot;
+
+const {
+  augmentOrchestratorRolesData,
+  installNativeOrchestratorRolesKeeper,
+} = await import('../lib/native-model-state.mjs');
+const {installNativeRequestHooks} = await import('../lib/native-request-hooks.mjs');
+const {NativeSessions, sessionHash} = await import('../lib/native-sessions.mjs');
+const {injectCatalogue, idFor, nativePayload, generateNative} = await import('../lib/native-protocol.mjs');
+const {startNativeProxy} = await import('../lib/native-proxy.mjs');
+const {prepareUpstreamRequest} = await import('../lib/gateway.mjs');
+const {saveProvider, selectModels, atomicJson} = await import('../lib/store.mjs');
+const {resolveRoleModelIds} = await import('../lib/native-host.mjs');
+
+const listen = s => new Promise(r => s.listen(0, '127.0.0.1', r));
+const close = s =>
+  new Promise(r => {
+    s.closeAllConnections();
+    s.close(r);
+  });
+
+test.after(() => rmSync(tempRoot, {recursive: true, force: true}));
+
+test('augmentOrchestratorRolesData and installNativeOrchestratorRolesKeeper register third-party Executor models while keeping all other Mendel flags untouched by reference', () => {
+  class ProtoExp {}
+  class ProtoPayload {}
+
+  const makeOfficialRoleFlag = () =>
+    Object.assign(new ProtoExp(), {
+      $typeName: 'exa.codeium_common_pb.ExperimentWithVariant',
+      keyString: 'orchestrator-model-roles',
+      disabled: false,
+      source: 2,
+      payload: Object.assign(new ProtoPayload(), {
+        case: 'string',
+        value: JSON.stringify({
+          orchestrators: ['gemini-4-neon', 'gemini-4-carbon', 'claude-opus-5-5'],
+          executors: ['gemini-4-hydrogen', 'gemini-4-neon', 'claude-sonnet-5-5'],
+        }),
+      }),
+    });
+
+  const upgradeFlag = {
+    keyString: 'enable-model-selector-upgrade-prompts',
+    disabled: false,
+    source: 2,
+  };
+  const unrelatedFlag = {
+    keyString: 'permission-v2',
+    disabled: false,
+    source: 2,
+  };
+
+  // 1. Test ConnectRPC GetMendelFlagsResponse shape:
+  const rpcResp = {
+    experimentConfig: {
+      experiments: [upgradeFlag, makeOfficialRoleFlag(), unrelatedFlag],
+    },
+  };
+  const augRpc = augmentOrchestratorRolesData(rpcResp, {
+    executorIds: ['agy-native-exec1', 'agy-native-exec2'],
+    plannerIds: ['agy-native-plan1'],
+  });
+  assert.equal(augRpc.experimentConfig.experiments[0], upgradeFlag);
+  assert.equal(augRpc.experimentConfig.experiments[2], unrelatedFlag);
+  const roleExp = augRpc.experimentConfig.experiments[1];
+  assert.equal(roleExp instanceof ProtoExp, true);
+  assert.equal(roleExp.payload instanceof ProtoPayload, true);
+  const parsedRpc = JSON.parse(roleExp.payload.value);
+  assert.deepEqual(parsedRpc.executors, [
+    'gemini-4-hydrogen',
+    'gemini-4-neon',
+    'claude-sonnet-5-5',
+    'agy-native-exec1',
+    'agy-native-exec2',
+  ]);
+  assert.deepEqual(parsedRpc.orchestrators, [
+    'gemini-4-neon',
+    'gemini-4-carbon',
+    'claude-opus-5-5',
+    'agy-native-plan1',
+  ]);
+  // Idempotent on second pass:
+  assert.equal(
+    augmentOrchestratorRolesData(augRpc, {
+      executorIds: ['agy-native-exec1', 'agy-native-exec2'],
+      plannerIds: ['agy-native-plan1'],
+    }),
+    augRpc,
+  );
+
+  // 2. Test live MendelExperimentProvider (Cj.stateProvider) keeper lifecycle & clean dispose:
+  let mendelState = {
+    'enable-model-selector-upgrade-prompts': upgradeFlag,
+    'orchestrator-model-roles': makeOfficialRoleFlag(),
+    'permission-v2': unrelatedFlag,
+  };
+  const listeners = new Set();
+  const mendelProvider = {
+    stateProvider: {
+      getState: () => mendelState,
+      setState: next => {
+        mendelState = next;
+        for (const fn of [...listeners]) fn();
+      },
+      onDidChange: fn => {
+        listeners.add(fn);
+        return () => listeners.delete(fn);
+      },
+    },
+  };
+  const host = {};
+  const installed = installNativeOrchestratorRolesKeeper(host, mendelProvider, {
+    executorIds: ['agy-native-sol'],
+    plannerIds: [],
+    augment: augmentOrchestratorRolesData,
+  });
+  assert.equal(installed.installed, true);
+  assert.equal(mendelState['enable-model-selector-upgrade-prompts'], upgradeFlag);
+  assert.equal(mendelState['permission-v2'], unrelatedFlag);
+  assert.deepEqual(JSON.parse(mendelState['orchestrator-model-roles'].payload.value).executors, [
+    'gemini-4-hydrogen',
+    'gemini-4-neon',
+    'claude-sonnet-5-5',
+    'agy-native-sol',
+  ]);
+
+  // Simulate 5-minute background Mendel poll overwriting stateProvider with fresh official flags:
+  mendelProvider.stateProvider.setState({
+    'enable-model-selector-upgrade-prompts': upgradeFlag,
+    'orchestrator-model-roles': makeOfficialRoleFlag(),
+    'permission-v2': unrelatedFlag,
+  });
+  assert.deepEqual(JSON.parse(mendelState['orchestrator-model-roles'].payload.value).executors, [
+    'gemini-4-hydrogen',
+    'gemini-4-neon',
+    'claude-sonnet-5-5',
+    'agy-native-sol',
+  ]);
+  assert.equal(mendelState['enable-model-selector-upgrade-prompts'], upgradeFlag);
+
+  // Reinstalling keeper with BOTH switches turned off ([], []) immediately strips previously injected agy-native-* IDs:
+  installNativeOrchestratorRolesKeeper(host, mendelProvider, {
+    executorIds: [],
+    plannerIds: [],
+    augment: augmentOrchestratorRolesData,
+  });
+  assert.deepEqual(JSON.parse(mendelState['orchestrator-model-roles'].payload.value).executors, [
+    'gemini-4-hydrogen',
+    'gemini-4-neon',
+    'claude-sonnet-5-5',
+  ]);
+  assert.deepEqual(JSON.parse(mendelState['orchestrator-model-roles'].payload.value).orchestrators, [
+    'gemini-4-neon',
+    'gemini-4-carbon',
+    'claude-opus-5-5',
+  ]);
+
+  // Re-enable planner only: appears ONLY in orchestrators, absent from executors:
+  installNativeOrchestratorRolesKeeper(host, mendelProvider, {
+    executorIds: [],
+    plannerIds: ['agy-native-plan-only'],
+    augment: augmentOrchestratorRolesData,
+  });
+  assert.deepEqual(JSON.parse(mendelState['orchestrator-model-roles'].payload.value).executors, [
+    'gemini-4-hydrogen',
+    'gemini-4-neon',
+    'claude-sonnet-5-5',
+  ]);
+  assert.deepEqual(JSON.parse(mendelState['orchestrator-model-roles'].payload.value).orchestrators, [
+    'gemini-4-neon',
+    'gemini-4-carbon',
+    'claude-opus-5-5',
+    'agy-native-plan-only',
+  ]);
+
+  // Dispose cleanly strips external IDs and restores pure official roles:
+  host.__agyNativeOrchestratorKeeper.dispose();
+  assert.equal(host.__agyNativeOrchestratorKeeper, undefined);
+  assert.equal(listeners.size, 0);
+  assert.deepEqual(JSON.parse(mendelState['orchestrator-model-roles'].payload.value).executors, [
+    'gemini-4-hydrogen',
+    'gemini-4-neon',
+    'claude-sonnet-5-5',
+  ]);
+  assert.deepEqual(JSON.parse(mendelState['orchestrator-model-roles'].payload.value).orchestrators, [
+    'gemini-4-neon',
+    'gemini-4-carbon',
+    'claude-opus-5-5',
+  ]);
+});
+
+test('Hybrid Orchestrator session (Official Planner + Third-Party Executor) routes Phase 1/3 to Official and Phase 2 to Supplier while preserving parking & approval safety', async () => {
+  const saved = saveProvider(
+    {name: 'Relay', baseUrl: 'https://relay.example.com/v1', apiKey: 'sk-relay'},
+    {encrypt: s => `enc:${s}`},
+  );
+  const pid = saved.providers[0].id;
+  // Negative control first: newly imported model with omitted role flags defaults BOTH switches to false!
+  const defaultSelected = selectModels([
+    {
+      providerId: pid,
+      model: 'gpt-5.4-mini',
+      maxInputTokens: 400000,
+      maxOutputTokens: 128000,
+      maxTokensMode: 'completion',
+    },
+  ]);
+  assert.equal(defaultSelected.selected[0].allowOrchestratorExecutor, false);
+  assert.equal(defaultSelected.selected[0].allowOrchestratorPlanner, false);
+  const defaultRoles = resolveRoleModelIds(defaultSelected.selected);
+  assert.deepEqual(defaultRoles.executorIds, []);
+  assert.deepEqual(defaultRoles.plannerIds, []);
+
+  const stateAfterSelect = selectModels([
+    {
+      providerId: pid,
+      model: 'gpt-5.4-mini',
+      maxInputTokens: 400000,
+      maxOutputTokens: 128000,
+      maxTokensMode: 'completion',
+      allowOrchestratorExecutor: true,
+      allowOrchestratorPlanner: false,
+    },
+  ]);
+  const model = stateAfterSelect.selected[0];
+  const extId = idFor(model);
+  const roles = resolveRoleModelIds(stateAfterSelect.selected);
+  assert.deepEqual(roles.executorIds, [extId]);
+  assert.deepEqual(roles.plannerIds, []);
+
+  const cat = injectCatalogue(
+    {
+      models: {
+        'gemini-4-carbon-high': {displayName: 'Gemini 4 Carbon (High)', model: 'MODEL_PLACEHOLDER_M427'},
+        'gemini-pro-orchestrator': {displayName: 'Orchestrator', model: 'MODEL_PLACEHOLDER_M667'},
+      },
+      agentModelSorts: [],
+    },
+    [model],
+  );
+  const extEnum = Number(/^MODEL_PLACEHOLDER_M(\d+)$/.exec(cat.models[extId].model)[1]) + 1000;
+  const sessions = new NativeSessions({persist: true});
+  sessions.setCatalogue(cat, {externalIds: [extId]});
+
+  let officialGenCount = 0;
+  let officialCheckpointCount = 0;
+  let externalExecCount = 0;
+
+  const officialServer = createServer(async (req, res) => {
+    let raw = '';
+    for await (const c of req) raw += c;
+    const body = JSON.parse(raw || '{}');
+    if (body.requestType === 'checkpoint') officialCheckpointCount++;
+    else officialGenCount++;
+    res.writeHead(200, {'Content-Type': 'text/event-stream'});
+    res.end('data: {"response":{"candidates":[{"index":0,"content":{"role":"model","parts":[{"text":"Official Planner OK"}]},"finishReason":"STOP"}]}}\r\n\r\n');
+  });
+  await listen(officialServer);
+
+  const proxy = await startNativeProxy({
+    sessions,
+    upstream: `http://127.0.0.1:${officialServer.address().port}`,
+    inject: p => injectCatalogue(p, [model]),
+    generate: async (env, res) => {
+      assert.equal(env.model, extId);
+      externalExecCount++;
+      res.writeHead(200, {'Content-Type': 'text/event-stream'});
+      res.end('data: {"response":{"candidates":[{"index":0,"content":{"role":"model","parts":[{"text":"External Executor OK"}]},"finishReason":"STOP"}]}}\r\n\r\n');
+    },
+  });
+
+  try {
+    const officialUrl = `http://127.0.0.1:${officialServer.address().port}`;
+    const hybridCid = 'hybrid00-1111-2222-3333-444444444444';
+    const restartedOrchCid = 'restarted-5555-6666-7777-888888888888';
+    const events = [];
+    let currentExecPref = extEnum;
+    let reduxState = {
+      trajectorySummaries: {summaries: {}},
+      conversation: {startingConversations: {}},
+      modelSelection: {
+        byConversation: {
+          [restartedOrchCid]: {model: 1667},
+        },
+      },
+    };
+
+    const client = {
+      setCloudCodeURL: async ({url}) => events.push(`url:${url}`),
+      getCascadeModelConfigData: async () => ({clientModelConfigs: []}),
+      getMendelFlags: async () => ({
+        experimentConfig: {
+          experiments: [
+            {
+              keyString: 'orchestrator-model-roles',
+              disabled: false,
+              payload: {case: 'string', value: JSON.stringify({orchestrators: ['gemini-4-carbon'], executors: ['gemini-4-hydrogen']})},
+            },
+          ],
+        },
+      }),
+      startCascade: async payload => {
+        events.push(`start:${payload.cascadeId}`);
+        return {cascadeId: payload.cascadeId};
+      },
+      sendUserCascadeMessage: async payload => {
+        events.push(`send:${payload.cascadeId}`);
+        return {ok: true};
+      },
+      handleCascadeUserInteraction: async payload => {
+        events.push(`interact:${payload.cascadeId}`);
+        return {ok: true};
+      },
+      forkConversation: async payload => ({newCascadeId: 'forked-hybrid-1234-5678'}),
+    };
+
+    const host = {
+      fetch: async (url, req) => {
+        if (url.endsWith('/api/native-can-park')) {
+          return new Response(JSON.stringify({canPark: proxy.activeExternalStreams() === 0}), {status: 200});
+        }
+        const b = JSON.parse(req.body);
+        return new Response(JSON.stringify(sessions.pin(b)), {status: 200});
+      },
+    };
+
+    installNativeRequestHooks(host, client, {
+      config: {
+        clientModelConfigs: [
+          {modelId: 'gemini-4-carbon-high', label: 'Gemini 4 Carbon High', modelOrAlias: {choice: {value: 1427}}},
+          {modelId: 'gemini-pro-orchestrator', label: 'Orchestrator', modelOrAlias: {choice: {value: 1667}}},
+          {modelId: 'gemini-4-hydrogen-high', label: 'Gemini 4 Hydrogen High', modelOrAlias: {choice: {value: 1490}}},
+          {modelId: extId, label: 'gpt-5.4-mini / relay.example.com', modelOrAlias: {choice: {value: extEnum}}},
+        ],
+      },
+      externalIds: [extId],
+      executorIds: [extId],
+      plannerIds: [],
+      externalSessionHashes: [],
+      managerUrl: 'http://127.0.0.1:19991',
+      managerToken: 'tok',
+      nativeUrl: proxy.url,
+      officialUrl,
+      parked: true,
+      augmentRoles: augmentOrchestratorRolesData,
+      store: {getState: () => reduxState},
+      prefsProvider: {getState: () => ({getPrefValue: k => (k === 'orchestratorExecutorModel' ? currentExecPref : 0)})},
+    });
+
+    // Verify wrapped client.getMendelFlags includes extId in executors:
+    const flagsResp = await client.getMendelFlags({});
+    assert.equal(
+      JSON.parse(flagsResp.experimentConfig.experiments[0].payload.value).executors.includes(extId),
+      true,
+    );
+
+    // 1. Send Hybrid Orchestrator turn: Official Planner (1427) + External Executor (extEnum)
+    await client.sendUserCascadeMessage({
+      cascadeId: hybridCid,
+      cascadeConfig: {
+        plannerConfig: {
+          planModel: 1427,
+          planExecuteConfig: {executionModel: extEnum},
+        },
+      },
+    });
+    assert.equal(host.__agyNativeModelHooks.activeEndpoint, proxy.url);
+    assert.equal(sessions.externalHashes().includes(sessionHash(hybridCid)), true);
+
+    // 2. Phase 1 (Official Planner) -> Phase 2 (External Executor) -> Checkpoint -> Phase 3 (Official Review):
+    const p1 = await fetch(proxy.url + '/v1internal:streamGenerateContent', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json', Authorization: 'Bearer official-oauth'},
+      body: JSON.stringify({model: 'gemini-4-carbon-high', requestType: 'agent', request: {sessionId: sessionHash(hybridCid), contents: []}}),
+    });
+    assert.equal(p1.status, 200);
+    assert.equal(officialGenCount, 1);
+    // Crucial: Official Phase 1 agent turn MUST NOT wipe hybridExecutors!
+    assert.equal(sessions.externalHashes().includes(sessionHash(hybridCid)), true);
+
+    const p2 = await fetch(proxy.url + '/v1internal:streamGenerateContent', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json', Authorization: 'Bearer official-oauth'},
+      body: JSON.stringify({model: extId, requestType: 'agent', request: {sessionId: sessionHash(hybridCid), contents: []}}),
+    });
+    assert.equal(p2.status, 200);
+    assert.equal(externalExecCount, 1);
+
+    // Hybrid checkpoint with Official Planner stays Official (not hijacked to third-party):
+    const cp = await fetch(proxy.url + '/v1internal:streamGenerateContent', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json', Authorization: 'Bearer official-oauth'},
+      body: JSON.stringify({model: 'gemini-4-carbon-high', requestType: 'checkpoint', request: {sessionId: sessionHash(hybridCid), contents: []}}),
+    });
+    assert.equal(cp.status, 200);
+    assert.equal(officialCheckpointCount, 1);
+
+    // 3. Tool-approval pause during Phase 2 blocks parking, and handleCascadeUserInteraction re-activates if parked:
+    host.__agyNativeModelHooks.lastExternalSendAt = Date.now() - 30000;
+    reduxState.trajectorySummaries.summaries[hybridCid] = {status: 1, waitingSteps: [{stepIndex: 3}]};
+    assert.equal(await host.__agyNativeModelHooks.parkIfIdle(), false);
+
+    reduxState.trajectorySummaries.summaries[hybridCid] = {status: 1, waitingSteps: []};
+    assert.equal(await host.__agyNativeModelHooks.parkIfIdle(), true);
+    assert.equal(host.__agyNativeModelHooks.activeEndpoint, officialUrl);
+
+    events.length = 0;
+    await client.handleCascadeUserInteraction({cascadeId: restartedOrchCid, interaction: {approve: true}});
+    assert.equal(events[0], `url:${proxy.url}`);
+    assert.equal(host.__agyNativeModelHooks.activeEndpoint, proxy.url);
+
+    // 4. Negative control: stale/deleted external executionModel enum (2299) fails closed before send:
+    await assert.rejects(
+      client.sendUserCascadeMessage({
+        cascadeId: hybridCid,
+        cascadeConfig: {plannerConfig: {planModel: 1427, planExecuteConfig: {executionModel: 2299}}},
+      }),
+      /执行模型已移除/,
+    );
+
+    // 5. Switching Executor back to Official (1490) clears hybrid session and parks back to officialUrl:
+    currentExecPref = 1490;
+    host.__agyNativeModelHooks.lastExternalSendAt = Date.now() - 30000;
+    await client.sendUserCascadeMessage({
+      cascadeId: hybridCid,
+      cascadeConfig: {plannerConfig: {planModel: 1427, planExecuteConfig: {executionModel: 1490}}},
+    });
+    assert.equal(sessions.externalHashes().includes(sessionHash(hybridCid)), false);
+    assert.equal(host.__agyNativeModelHooks.activeEndpoint, officialUrl);
+  } finally {
+    await proxy.close();
+    await close(officialServer);
+  }
+});
+
+test('Hybrid handoff scrubs foreign CloudCode thoughtSignatures, clamps context headroom on deep Executor runs, and supports prompt_cache_key + Anthropic cache stats', async () => {
+  // 1. Foreign Official Gemini Planner signature on exit_plan_mode is scrubbed before external Gemini Executor:
+  const hybridHistoryEnvelope = {
+    model: 'native-ext-gemini',
+    request: {
+      sessionId: '-8811223344556677',
+      contents: [
+        {role: 'user', parts: [{text: 'Implement feature X'}]},
+        {
+          role: 'model',
+          parts: [
+            {thought: true, text: 'Official Gemini Carbon planning...'},
+            {
+              functionCall: {id: 'official_exit_1', name: 'exit_plan_mode', args: {plan: 'Step 1, Step 2'}},
+              thoughtSignature: 'OFFICIAL_CLOUDCODE_INTERNAL_SIGNATURE_DO_NOT_FORWARD',
+            },
+          ],
+        },
+        {role: 'model', parts: [{functionResponse: {id: 'official_exit_1', name: 'exit_plan_mode', response: {ok: true}}}]},
+        {role: 'user', parts: [{text: '[Handoff] Execute the plan above.'}]},
+      ],
+    },
+  };
+
+  const extGeminiPayload = nativePayload(
+    hybridHistoryEnvelope,
+    {
+      alias: 'relay/gemini-2.5-flash',
+      model: 'gemini-2.5-flash',
+      maxInputTokens: 1048576,
+      maxOutputTokens: 65536,
+      maxTokensMode: 'both',
+      sendPromptCacheKey: true,
+    },
+    {providerBaseUrl: 'https://relay.example.com/v1'},
+  );
+  const assistantTurn = extGeminiPayload.messages.find(m => m.role === 'assistant');
+  assert.equal(assistantTurn.tool_calls[0].extra_content, undefined);
+  assert.match(extGeminiPayload.prompt_cache_key, /^agy_[0-9a-f]{24}$/);
+  // Deterministic across turns in the same session:
+  const extGeminiPayload2 = nativePayload(
+    hybridHistoryEnvelope,
+    {
+      alias: 'relay/gemini-2.5-flash',
+      model: 'gemini-2.5-flash',
+      maxInputTokens: 1048576,
+      maxOutputTokens: 65536,
+      maxTokensMode: 'both',
+      sendPromptCacheKey: true,
+    },
+    {providerBaseUrl: 'https://relay.example.com/v1'},
+  );
+  assert.equal(extGeminiPayload.prompt_cache_key, extGeminiPayload2.prompt_cache_key);
+
+  // 2. Context-headroom clamping prevents prompt + max_completion_tokens > context_length on heavy Executor file loops:
+  const hugeToolOutput = 'x'.repeat(500_000); // ~100,000+ min tokens
+  const clamped = prepareUpstreamRequest(
+    {messages: [{role: 'user', content: hugeToolOutput}]},
+    {model: 'deepseek-v3', maxInputTokens: 128000, maxOutputTokens: 64000, maxTokensMode: 'completion'},
+  );
+  assert.ok(clamped.max_completion_tokens < 30000 && clamped.max_completion_tokens >= 1024);
+
+  // Equal context/output config (128K / 128K) leaves prompt headroom rather than requesting 100% completion:
+  const equalWindow = prepareUpstreamRequest(
+    {messages: [{role: 'user', content: 'short'}]},
+    {model: 'gpt-5.4-mini', maxInputTokens: 128000, maxOutputTokens: 128000, maxTokensMode: 'completion'},
+  );
+  assert.equal(equalWindow.max_completion_tokens, 125952);
+
+  // 3. Anthropic-via-NewAPI `cache_read_input_tokens` maps into native `cachedContentTokenCount`:
+  const srv = createServer(async (_req, res) => {
+    await generateNative(
+      {model: 'm', request: {contents: [{role: 'user', parts: [{text: 'hi'}]}]}},
+      res,
+      {
+        resolve: () => ({alias: 'p/claude', providerId: 'p', model: 'claude-sonnet-4-6', maxInputTokens: 200000, maxOutputTokens: 64000}),
+        credentials: () => ({name: 'Mock', baseUrl: 'https://relay.example.com/v1', apiKey: 'sk-x'}),
+        fetchImpl: async () =>
+          new Response(
+            'data: {"choices":[{"index":0,"delta":{"content":"Done"},"finish_reason":"stop"}],"usage":{"prompt_tokens":12000,"completion_tokens":100,"cache_read_input_tokens":11200}}\n\ndata: [DONE]\n\n',
+            {status: 200, headers: {'Content-Type': 'text/event-stream'}},
+          ),
+      },
+    );
+  });
+  await listen(srv);
+  try {
+    const r = await fetch(`http://127.0.0.1:${srv.address().port}/`);
+    const txt = await r.text();
+    assert.match(txt, /"cachedContentTokenCount":11200/);
+  } finally {
+    await close(srv);
+  }
+});

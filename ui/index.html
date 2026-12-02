@@ -1,0 +1,1639 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta name="color-scheme" content="dark light">
+<title>模型连接</title>
+<style>
+:root{
+  --font-ui:"Segoe UI Variable Text","Segoe UI","PingFang SC","Microsoft YaHei",system-ui,sans-serif;
+  --fs-display:28px;
+  --fs-kpi:17px;
+  --fs-title:15px;
+  --fs-body:13px;
+  --fs-meta:12px;
+}
+:root,
+html[data-theme="dark"]{
+  color-scheme:dark;
+  --bg:#0a0a0b;
+  --surface:#121214;
+  --surface-2:#17171a;
+  --surface-3:#202024;
+  --surface-hover:#27272c;
+  --input-bg:#0e0e10;
+  --stroke:#242428;
+  --stroke-soft:#1c1c20;
+  --stroke-strong:#3a3a42;
+  --shadow-card:0 1px 2px rgba(0,0,0,.36);
+  --shadow-toast:0 12px 32px rgba(0,0,0,.68);
+  --text:#f4f4f5;
+  --text-soft:#d4d4d8;
+  --muted:#94949e;
+  --primary-bg:#f4f4f5;
+  --primary-ink:#09090b;
+  --primary-hover:#e4e4e7;
+  --focus-ring:rgba(255,255,255,.12);
+  --selected-bg:#1b1b1f;
+  --selected-stroke:#52525b;
+  --switch-off:#2c2c32;
+  --switch-on:#f4f4f5;
+  --switch-thumb-off:#a1a1aa;
+  --switch-thumb-on:#09090b;
+  --ok:#22c55e;
+  --ok-soft:rgba(34,197,94,.12);
+  --ok-stroke:rgba(34,197,94,.28);
+  --warn:#f59e0b;
+  --warn-soft:rgba(245,158,11,.12);
+  --warn-stroke:rgba(245,158,11,.28);
+  --err:#ef4444;
+  --err-soft:rgba(239,68,68,.12);
+  --err-stroke:rgba(239,68,68,.30);
+  --scroll-thumb:rgba(255,255,255,.16);
+  --scroll-thumb-hover:rgba(255,255,255,.28);
+  --select-arrow:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='13' height='13' viewBox='0 0 24 24' fill='none' stroke='%238b8b94' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='6 9 12 15 18 9'/%3E%3C/svg%3E");
+  --background:#0a0a0b;
+  --foreground:#f4f4f5;
+}
+
+html[data-theme="light"]{
+  color-scheme:light;
+  --bg:#fafafa;
+  --surface:#ffffff;
+  --surface-2:#f4f4f5;
+  --surface-3:#ebebee;
+  --surface-hover:#e2e2e6;
+  --input-bg:#ffffff;
+  --stroke:#e4e4e7;
+  --stroke-soft:#efeff2;
+  --stroke-strong:#c4c4cc;
+  --shadow-card:0 1px 2px rgba(0,0,0,.04);
+  --shadow-toast:0 12px 28px rgba(0,0,0,.12);
+  --text:#111113;
+  --text-soft:#3f3f46;
+  --muted:#63636e;
+  --primary-bg:#18181b;
+  --primary-ink:#fafafa;
+  --primary-hover:#27272a;
+  --focus-ring:rgba(24,24,27,.08);
+  --selected-bg:#f4f4f5;
+  --selected-stroke:#71717a;
+  --switch-off:#d4d4d8;
+  --switch-on:#18181b;
+  --switch-thumb-off:#ffffff;
+  --switch-thumb-on:#ffffff;
+  --ok:#16a34a;
+  --ok-soft:rgba(22,163,74,.09);
+  --ok-stroke:rgba(22,163,74,.25);
+  --warn:#d97706;
+  --warn-soft:rgba(217,119,6,.09);
+  --warn-stroke:rgba(217,119,6,.25);
+  --err:#dc2626;
+  --err-soft:rgba(220,38,38,.08);
+  --err-stroke:rgba(220,38,38,.25);
+  --scroll-thumb:rgba(0,0,0,.16);
+  --scroll-thumb-hover:rgba(0,0,0,.28);
+  --select-arrow:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='13' height='13' viewBox='0 0 24 24' fill='none' stroke='%2371717a' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='6 9 12 15 18 9'/%3E%3C/svg%3E");
+  --background:#fafafa;
+  --foreground:#111113;
+}
+
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+
+*::-webkit-scrollbar{width:6px;height:6px}
+*::-webkit-scrollbar-track{background:transparent}
+*::-webkit-scrollbar-thumb{background:var(--scroll-thumb);border-radius:999px}
+*::-webkit-scrollbar-thumb:hover{background:var(--scroll-thumb-hover)}
+
+@keyframes spin{to{transform:rotate(360deg)}}
+@keyframes modalIn{
+  from{opacity:0;transform:translateY(4px) scale(.99)}
+  to{opacity:1;transform:translateY(0) scale(1)}
+}
+
+html,body{
+  margin:0!important;
+  padding:0!important;
+  min-height:100vh;
+  background-color:var(--bg)!important;
+  background-image:none!important;
+  color:var(--text)!important;
+  font:var(--fs-body)/1.5 var(--font-ui)!important;
+  -webkit-font-smoothing:antialiased;
+}
+
+button,input,select,textarea{font:inherit;color:inherit}
+button{cursor:pointer}
+
+main{
+  width:min(780px,100%);
+  margin:0 auto;
+  padding:16px 20px 32px;
+  display:flex;
+  flex-direction:column;
+  gap:12px;
+}
+
+html[data-embed="1"] main{
+  padding:12px 16px 24px;
+  gap:12px;
+}
+
+/* ---------------- Top Toolbar ---------------- */
+.hero{
+  display:flex;
+  justify-content:space-between;
+  align-items:center;
+  gap:12px;
+  flex-wrap:wrap;
+  min-height:32px;
+}
+
+.hero-left{
+  display:flex;
+  align-items:center;
+  gap:12px;
+  flex-wrap:wrap;
+}
+
+.hero-brand{
+  display:flex;
+  align-items:center;
+  gap:8px;
+}
+
+html[data-embed="1"] .hero-brand{
+  display:none;
+}
+
+.hero-brand h1{
+  font-size:var(--fs-title);
+  line-height:1.2;
+  margin:0;
+  font-weight:650;
+  letter-spacing:-.01em;
+}
+
+.ver-pill{
+  display:inline-flex;
+  align-items:center;
+  color:var(--muted);
+  font-size:var(--fs-meta);
+  font-weight:500;
+  font-variant-numeric:tabular-nums;
+  line-height:1.45;
+  white-space:nowrap;
+}
+
+.hero-right{
+  display:flex;
+  align-items:center;
+  gap:6px;
+  flex-wrap:wrap;
+}
+
+.status-pill{
+  display:inline-flex;
+  align-items:center;
+  gap:8px;
+  height:32px;
+  padding:0 4px;
+  background:transparent;
+  border:0;
+  border-radius:6px;
+  color:var(--text-soft);
+  font-size:var(--fs-meta);
+  font-weight:550;
+  cursor:pointer;
+  white-space:nowrap;
+  transition:color 160ms cubic-bezier(.22,1,.36,1);
+}
+
+.status-pill:hover{
+  color:var(--text);
+}
+
+.status-pill.error{
+  color:var(--err);
+}
+
+.status-pill:focus-visible{outline:2px solid var(--muted);outline-offset:2px}
+
+.dot{
+  width:6.5px;
+  height:6.5px;
+  border-radius:50%;
+  background:var(--ok);
+  flex:none;
+}
+
+.dot.paused{background:var(--muted)}
+.dot.error{background:var(--err)}
+
+/* ---------------- Buttons ---------------- */
+.btn{
+  display:inline-flex;
+  align-items:center;
+  justify-content:center;
+  gap:5.5px;
+  height:32px;
+  padding:0 12px;
+  border-radius:8px;
+  background:var(--surface-2);
+  border:1px solid var(--stroke);
+  color:var(--text);
+  font-size:var(--fs-meta);
+  font-weight:560;
+  transition:background-color 160ms cubic-bezier(.22,1,.36,1),border-color 160ms cubic-bezier(.22,1,.36,1),opacity 160ms cubic-bezier(.22,1,.36,1);
+  user-select:none;
+  white-space:nowrap;
+}
+
+.btn svg{
+  width:13.5px;
+  height:13.5px;
+  flex:none;
+}
+
+body.is-busy #discover svg{
+  animation:spin .75s linear infinite;
+}
+
+.btn:hover:not(:disabled){
+  background:var(--surface-hover);
+  border-color:var(--stroke-strong);
+}
+
+.btn:disabled{
+  opacity:.4;
+  cursor:not-allowed;
+}
+
+.btn.primary{
+  background:var(--primary-bg);
+  color:var(--primary-ink);
+  border-color:transparent;
+  font-weight:600;
+}
+
+.btn.primary:hover:not(:disabled){
+  background:var(--primary-hover);
+  border-color:transparent;
+}
+
+.btn.danger{
+  background:transparent;
+  color:var(--err);
+  border-color:var(--err-stroke);
+}
+
+.btn.danger:hover:not(:disabled){
+  background:var(--err-soft);
+}
+
+.btn.ghost{
+  background:transparent;
+  border-color:transparent;
+  color:var(--muted);
+}
+
+.btn.ghost:hover:not(:disabled){
+  background:var(--surface-2);
+  border-color:var(--stroke);
+  color:var(--text);
+}
+
+.btn.sm{
+  height:30px;
+  padding:0 10px;
+  font-size:var(--fs-meta);
+  border-radius:7.5px;
+}
+
+.btn.xs{
+  height:26px;
+  padding:0 8.5px;
+  font-size:var(--fs-meta);
+  border-radius:6.5px;
+}
+
+.btn.icon{
+  width:30px;
+  height:30px;
+  padding:0;
+  border-radius:7.5px;
+  background:var(--surface);
+  color:var(--muted);
+}
+
+.btn.icon:hover:not(:disabled){
+  color:var(--text);
+}
+
+.btn.icon svg{
+  width:14.5px;
+  height:14.5px;
+  display:block;
+}
+
+/* ---------------- Sticky In-Flow Notice Bar ---------------- */
+.alert{
+  display:none;
+  position:sticky;
+  top:8px;
+  z-index:60;
+  width:100%;
+  padding:8px 12px;
+  border-radius:8px;
+  background:var(--surface);
+  border:1px solid var(--stroke-strong);
+  box-shadow:var(--shadow-toast);
+  color:var(--text);
+  font-size:var(--fs-meta);
+  font-weight:550;
+  line-height:1.45;
+  white-space:normal;
+  word-break:break-word;
+  cursor:pointer;
+}
+
+.alert.error{
+  border-color:var(--err-stroke);
+  background:var(--surface);
+  color:var(--err);
+  white-space:pre-wrap;
+}
+
+/* ---------------- Cards & Inputs ---------------- */
+.card{
+  background:var(--surface);
+  border:1px solid var(--stroke);
+  border-radius:12px;
+  padding:16px;
+  box-shadow:var(--shadow-card);
+}
+
+input[type="text"],input[type="url"],input[type="password"],input[type="number"],input:not([type]),textarea,select{
+  min-width:0;
+  height:32px;
+  background-color:var(--input-bg);
+  border:1px solid var(--stroke);
+  border-radius:8px;
+  padding:0 10px;
+  color:var(--text);
+  outline:none;
+  transition:border-color 160ms cubic-bezier(.22,1,.36,1),box-shadow 160ms cubic-bezier(.22,1,.36,1);
+}
+
+textarea{
+  height:auto;
+  padding:7px 10px;
+}
+
+select{
+  appearance:none!important;
+  -webkit-appearance:none!important;
+  background-image:var(--select-arrow);
+  background-repeat:no-repeat;
+  background-position:right 9px center;
+  padding-right:28px;
+  text-overflow:ellipsis;
+}
+
+select::picker-icon{display:none!important;content:none!important}
+select::-ms-expand{display:none}
+
+select:focus,input[type="text"]:focus,input[type="url"]:focus,input[type="password"]:focus,input[type="number"]:focus,textarea:focus{
+  border-color:var(--stroke-strong);
+  box-shadow:0 0 0 3px var(--focus-ring);
+}
+
+.field-label{
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:6px;
+  font-size:var(--fs-meta);
+  font-weight:560;
+  color:var(--muted);
+  margin-bottom:5px;
+}
+
+.live-cap{
+  font:600 var(--fs-meta)/1.45 var(--font-ui);
+  font-variant-numeric:tabular-nums;
+  color:var(--text-soft);
+}
+
+.grid-2{
+  display:grid;
+  grid-template-columns:1fr 1fr;
+  gap:12px;
+}
+
+/* ---------------- Monochrome Pill Switch ---------------- */
+.switch-inline{
+  display:inline-flex;
+  align-items:center;
+  gap:7px;
+  cursor:pointer;
+  user-select:none;
+  white-space:nowrap;
+  font-size:var(--fs-meta);
+  font-weight:550;
+  color:var(--muted);
+}
+
+.switch-input{
+  position:absolute;
+  opacity:0;
+  width:1px;
+  height:1px;
+  pointer-events:none;
+}
+
+.switch-track{
+  position:relative;
+  flex:none;
+  width:34px;
+  height:19px;
+  border-radius:999px;
+  background:var(--switch-off);
+  transition:background-color 160ms cubic-bezier(.22,1,.36,1);
+  cursor:pointer;
+}
+
+.switch-track.sm{
+  width:28px;
+  height:16px;
+}
+
+.switch-thumb{
+  position:absolute;
+  top:2.5px;
+  left:2.5px;
+  width:14px;
+  height:14px;
+  border-radius:50%;
+  background:var(--switch-thumb-off);
+  transition:transform 160ms cubic-bezier(.22,1,.36,1),background-color 160ms cubic-bezier(.22,1,.36,1);
+}
+
+.switch-track.sm .switch-thumb{
+  top:2px;
+  left:2px;
+  width:12px;
+  height:12px;
+}
+
+.switch-input:checked + .switch-track{
+  background:var(--switch-on);
+}
+
+.switch-input:checked + .switch-track .switch-thumb{
+  transform:translateX(15px);
+  background:var(--switch-thumb-on);
+}
+
+.switch-input:checked + .switch-track.sm .switch-thumb{
+  transform:translateX(12px);
+  background:var(--switch-thumb-on);
+}
+
+.switch-input:focus-visible + .switch-track{
+  box-shadow:0 0 0 3px var(--focus-ring);
+}
+
+/* ---------------- Provider Compact Bar ---------------- */
+.provider-card{
+  padding:12px 16px;
+}
+
+.provider-bar{
+  display:flex;
+  align-items:center;
+  gap:8px;
+  flex-wrap:wrap;
+}
+
+.provider-label{
+  font-size:var(--fs-meta);
+  font-weight:600;
+  color:var(--muted);
+  white-space:nowrap;
+}
+
+.provider-select-wrap{
+  flex:1 1 200px;
+  min-width:0;
+  display:flex;
+  align-items:center;
+  gap:8px;
+}
+
+.provider-select-wrap select{
+  flex:1;
+  min-width:0;
+  height:30px;
+}
+
+.provider-actions{
+  display:flex;
+  align-items:center;
+  gap:5px;
+  flex-wrap:wrap;
+}
+
+.key-badge{
+  font-size:var(--fs-meta);
+  font-weight:560;
+  padding:2px 7px;
+  border-radius:6px;
+  background:var(--warn-soft);
+  border:1px solid var(--warn-stroke);
+  color:var(--warn);
+  white-space:nowrap;
+}
+
+.provider-drawer:not([open]){
+  display:none!important;
+}
+
+.provider-drawer[open]{
+  margin-top:12px;
+  padding-top:12px;
+  border-top:1px solid var(--stroke-soft);
+}
+
+.provider-drawer summary{
+  display:none;
+}
+
+.provider-form-foot{
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:8px;
+  margin-top:12px;
+}
+
+/* ---------------- Model Shelf ---------------- */
+.shelf-head{
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:12px;
+  flex-wrap:wrap;
+  margin-bottom:12px;
+}
+
+.shelf-left{
+  display:flex;
+  align-items:center;
+  gap:8px;
+  flex-wrap:wrap;
+}
+
+.tabs{
+  display:inline-flex;
+  align-items:center;
+  height:30px;
+  gap:2px;
+  background:var(--surface-2);
+  padding:2px;
+  border-radius:8px;
+  border:1px solid var(--stroke);
+}
+
+.tab{
+  border:0;
+  height:24px;
+  background:transparent;
+  padding:0 9.5px;
+  border-radius:6px;
+  font-size:var(--fs-meta);
+  font-weight:560;
+  color:var(--muted);
+  transition:background-color 160ms cubic-bezier(.22,1,.36,1),color 160ms cubic-bezier(.22,1,.36,1);
+}
+
+.tab span{
+  margin-left:4px;
+  font-weight:500;
+  font-variant-numeric:tabular-nums;
+}
+
+.tab.active{
+  background:var(--surface-3);
+  color:var(--text);
+}
+
+html[data-theme="light"] .tab.active{
+  background:#ffffff;
+  box-shadow:0 1px 2px rgba(0,0,0,.06);
+}
+
+.search-wrap{
+  position:relative;
+  width:min(196px,100%);
+}
+
+.search-wrap svg{
+  position:absolute;
+  left:9px;
+  top:50%;
+  transform:translateY(-50%);
+  width:13px;
+  height:13px;
+  color:var(--muted);
+  pointer-events:none;
+}
+
+.search{
+  width:100%;
+  height:30px!important;
+  padding:0 10px 0 28px!important;
+  font-size:var(--fs-meta);
+  border-radius:7.5px!important;
+}
+
+.model-grid{
+  display:grid;
+  grid-template-columns:repeat(2,minmax(0,1fr));
+  gap:8px;
+}
+
+.model-card{
+  position:relative;
+  min-width:0;
+  text-align:left;
+  background:var(--surface-2);
+  border:1px solid var(--stroke-soft);
+  border-radius:10px;
+  padding:12px;
+  transition:border-color 160ms cubic-bezier(.22,1,.36,1),background-color 160ms cubic-bezier(.22,1,.36,1);
+  display:flex;
+  flex-direction:column;
+  gap:5px;
+}
+
+.model-card:hover{
+  border-color:var(--stroke-strong);
+  background:var(--surface-3);
+}
+
+.model-card.imported{
+  background:var(--surface);
+  border-color:var(--stroke);
+}
+
+.model-card.imported:hover{
+  border-color:var(--stroke-strong);
+  background:var(--surface-2);
+}
+
+.model-card.checked{
+  background:var(--selected-bg);
+  border-color:var(--selected-stroke);
+}
+
+.model-top{
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:8px;
+}
+
+.model-name{
+  font-size:var(--fs-body);
+  font-weight:620;
+  overflow-wrap:anywhere;
+  line-height:1.5;
+  color:var(--text);
+}
+
+.state-mark{
+  flex:none;
+  font-size:var(--fs-meta);
+  font-weight:550;
+  color:var(--muted);
+  opacity:0;
+  transition:opacity 160ms cubic-bezier(.22,1,.36,1);
+  white-space:nowrap;
+}
+
+.model-card:hover .state-mark,
+.model-card:focus-visible .state-mark{
+  opacity:.88;
+}
+
+.imported .state-mark{
+  opacity:1;
+  color:var(--muted);
+}
+
+.checked .state-mark{
+  opacity:1;
+  color:var(--primary-ink);
+  background:var(--primary-bg);
+  padding:1px 7px;
+  border-radius:6px;
+  font-weight:600;
+}
+
+.model-spec{
+  display:flex;
+  align-items:center;
+  flex-wrap:wrap;
+  gap:4px 8px;
+  font-size:var(--fs-meta);
+  line-height:1.5;
+  color:var(--muted);
+  font-variant-numeric:tabular-nums;
+}
+
+.role-tag{
+  color:var(--text-soft);
+  font-size:var(--fs-meta);
+  font-weight:550;
+  border:1px solid var(--stroke-strong);
+  border-radius:4px;
+  padding:0 4px;
+  white-space:nowrap;
+}
+.metadata-divider{color:var(--muted);user-select:none}
+.capacity-note{margin-top:-4px}
+.model-spec > span{overflow-wrap:anywhere}
+
+.empty{
+  grid-column:1/-1;
+  padding:32px 16px;
+  text-align:center;
+  color:var(--muted);
+  font-size:var(--fs-body);
+}
+
+.actions-bar{
+  position:sticky;
+  bottom:0;
+  z-index:10;
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:8px;
+  flex-wrap:wrap;
+  margin-top:12px;
+  padding:12px 0 0;
+  background:var(--surface);
+  border-top:1px solid var(--stroke-soft);
+}
+
+.actions-left{
+  display:flex;
+  gap:4px;
+  flex-wrap:wrap;
+}
+
+/* ---------------- Quiet Channel Status ---------------- */
+.channel-foot{
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:12px;
+  flex-wrap:wrap;
+  padding:4px 4px 0;
+  color:var(--muted);
+  font-size:var(--fs-meta);
+}
+.channel-foot > span{flex:1;min-width:180px;overflow-wrap:anywhere}
+.channel-foot .is-error{color:var(--err)}
+.link-btn{
+  background:transparent;
+  border:0;
+  padding:4px 8px;
+  border-radius:6px;
+  color:var(--text-soft);
+  font-size:var(--fs-meta);
+  font-weight:550;
+  flex:none;
+  transition:color 160ms cubic-bezier(.22,1,.36,1),background-color 160ms cubic-bezier(.22,1,.36,1);
+}
+.link-btn:hover:not(:disabled){color:var(--text);background:var(--surface-2)}
+.link-btn:disabled{opacity:.4;cursor:not-allowed}
+.link-btn:focus-visible{outline:2px solid var(--muted);outline-offset:2px}
+
+.inline-note{
+  font-size:var(--fs-meta);
+  color:var(--muted);
+  margin:5px 0 0;
+}
+
+/* ---------------- Modal Profile (Grouped Hairline Layout) ---------------- */
+.modal{
+  width:min(520px,calc(100vw - 24px));
+  max-height:min(88vh,660px);
+  overflow:hidden;
+  color:var(--text);
+  background:var(--surface);
+  border:1px solid var(--stroke-strong);
+  border-radius:14px;
+  padding:0;
+  box-shadow:0 24px 64px rgba(0,0,0,.55);
+}
+
+.modal[open]{
+  display:flex;
+  flex-direction:column;
+  animation:modalIn .14s ease;
+}
+
+.modal::backdrop{
+  background:rgba(0,0,0,.56);
+  backdrop-filter:blur(2px);
+}
+
+.modal-head{
+  flex:none;
+  z-index:4;
+  display:flex;
+  align-items:flex-start;
+  justify-content:space-between;
+  gap:12px;
+  padding:12px 16px;
+  background:var(--surface);
+  border-bottom:1px solid var(--stroke-soft);
+}
+
+.modal-badges{
+  display:flex;
+  align-items:center;
+  gap:6px;
+  flex-wrap:wrap;
+  margin-top:4px;
+}
+
+.modal-head h2{
+  margin:0;
+  font-size:var(--fs-title);
+  font-weight:650;
+  letter-spacing:-.01em;
+  word-break:break-all;
+}
+
+.modal-body{
+  flex:1 1 auto;
+  min-height:0;
+  overflow-y:auto;
+  padding:16px;
+  display:flex;
+  flex-direction:column;
+  gap:12px;
+}
+
+.section-bar{
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:8px;
+  margin-bottom:6px;
+}
+
+.section-label{
+  font-size:var(--fs-meta);
+  font-weight:600;
+  color:var(--muted);
+}
+
+.preset-bar{
+  display:flex;
+  flex-wrap:wrap;
+  gap:4px;
+  margin-top:5px;
+}
+
+.chip-btn{
+  border:1px solid var(--stroke);
+  background:var(--surface-2);
+  color:var(--muted);
+  border-radius:5.5px;
+  padding:1.5px 6.5px;
+  font-size:var(--fs-meta);
+  font-weight:550;
+  transition:border-color 160ms cubic-bezier(.22,1,.36,1),color 160ms cubic-bezier(.22,1,.36,1),background-color 160ms cubic-bezier(.22,1,.36,1);
+}
+
+.chip-btn:hover{
+  border-color:var(--stroke-strong);
+  color:var(--text);
+}
+
+.chip-btn.active{
+  border-color:var(--selected-stroke);
+  background:var(--surface-3);
+  color:var(--text);
+  font-weight:620;
+}
+
+/* Clean Hairline-Divided Setting Group */
+.setting-group{
+  border:1px solid var(--stroke);
+  border-radius:10px;
+  background:var(--surface-2);
+  overflow:hidden;
+}
+
+.setting-row{
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:16px;
+  padding:12px;
+}
+
+.setting-row + .setting-row{
+  border-top:1px solid var(--stroke-soft);
+}
+
+.setting-row.clickable{
+  cursor:pointer;
+  user-select:none;
+  transition:background-color 160ms cubic-bezier(.22,1,.36,1);
+}
+
+.setting-row.clickable:hover{
+  background:var(--surface-3);
+}
+
+.setting-copy{
+  min-width:0;
+  flex:1;
+}
+
+.setting-title{
+  display:block;
+  font-size:var(--fs-meta);
+  font-weight:580;
+  color:var(--text);
+  line-height:1.35;
+}
+
+.setting-sub{
+  display:block;
+  font-size:var(--fs-meta);
+  color:var(--muted);
+  margin-top:1.5px;
+  line-height:1.35;
+}
+
+.setting-ctrl{
+  flex:0 0 auto;
+  width:205px;
+}
+
+.setting-ctrl select,
+.setting-ctrl input[type="number"]{
+  width:100%;
+  height:30px;
+  font-size:var(--fs-meta);
+}
+
+.probe-box{
+  display:flex;
+  flex-wrap:wrap;
+  align-items:center;
+  justify-content:space-between;
+  gap:8px;
+  padding:8px 12px;
+  border-radius:10px;
+  background:var(--surface-2);
+  border:1px solid var(--stroke);
+}
+
+.probe-left{
+  display:flex;
+  align-items:center;
+  gap:8px;
+  min-width:0;
+}
+
+.probe-label{
+  font-size:var(--fs-meta);
+  font-weight:580;
+  color:var(--text);
+  white-space:nowrap;
+}
+
+.probe-actions{
+  display:flex;
+  align-items:center;
+  gap:5px;
+  flex-wrap:wrap;
+}
+
+.probe-status{
+  font-size:var(--fs-meta);
+  font-weight:560;
+  color:var(--ok);
+}
+
+.probe-status.idle{color:var(--muted)}
+.probe-status.error{color:var(--err)}
+
+/* Advanced Collapsible Drawer inside Modal */
+.adv-drawer{
+  border:1px solid var(--stroke);
+  border-radius:10px;
+  background:var(--surface-2);
+  overflow:hidden;
+}
+
+.adv-drawer summary{
+  cursor:pointer;
+  list-style:none;
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  padding:9px 12px;
+  font-size:var(--fs-meta);
+  font-weight:580;
+  color:var(--text-soft);
+  user-select:none;
+}
+
+.adv-drawer summary:hover{
+  background:var(--surface-3);
+}
+
+.adv-drawer summary::-webkit-details-marker{display:none}
+
+.adv-summary-right{
+  display:inline-flex;
+  align-items:center;
+  gap:6px;
+}
+
+.adv-drawer[open] .adv-chevron{
+  transform:rotate(180deg);
+}
+
+.adv-chevron{
+  display:inline-flex;
+  color:var(--muted);
+  transition:transform 160ms cubic-bezier(.22,1,.36,1);
+}
+
+.adv-content{
+  border-top:1px solid var(--stroke-soft);
+  background:var(--surface);
+}
+
+.adv-extra{
+  padding:12px;
+  border-top:1px solid var(--stroke-soft);
+}
+
+.temp-box{
+  display:flex;
+  flex-direction:column;
+  gap:6px;
+  width:205px;
+}
+
+.temp-top{
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:8px;
+}
+
+.temp-val{
+  font:600 var(--fs-meta)/1.45 var(--font-ui);
+  font-variant-numeric:tabular-nums;
+  color:var(--text-soft);
+  white-space:nowrap;
+}
+
+input[type="range"]{
+  -webkit-appearance:none;
+  appearance:none;
+  width:100%;
+  height:4px;
+  border-radius:999px;
+  background:var(--surface-3);
+  border:0;
+  padding:0;
+  outline:none;
+}
+
+input[type="range"]::-webkit-slider-thumb{
+  -webkit-appearance:none;
+  width:13px;
+  height:13px;
+  border-radius:50%;
+  background:var(--text);
+  border:1.5px solid var(--bg);
+  cursor:pointer;
+}
+
+input[type="range"]:disabled{
+  opacity:.35;
+}
+
+.modal textarea{
+  width:100%;
+  min-height:64px;
+  resize:vertical;
+  font:var(--fs-meta)/1.5 ui-monospace,"Cascadia Mono",Consolas,monospace;
+}
+
+.modal-body > *{flex-shrink:0}
+
+.modal-foot{
+  flex:none;
+  z-index:4;
+  display:flex;
+  justify-content:flex-end;
+  gap:8px;
+  padding:10px 16px;
+  background:var(--surface);
+  border-top:1px solid var(--stroke-soft);
+}
+
+@media(max-width:580px){
+  main{padding:12px 12px 32px;gap:10px}
+  .card{padding:12px 12px}
+  .provider-card{padding:10px 12px}
+  .provider-label{display:none}
+  .provider-select-wrap{flex:1 1 100%}
+  .provider-actions{width:100%;justify-content:flex-start}
+  .model-grid,.grid-2{grid-template-columns:1fr}
+  .search-wrap{width:100%}
+  .setting-row.stack-sm{flex-direction:column;align-items:stretch;gap:8px}
+  .setting-ctrl,.temp-box{width:100%}
+  .modal-body,.modal-head,.modal-foot{padding-left:13px;padding-right:13px}
+}
+
+.view-stack{display:flex;flex-direction:column;gap:12px}
+.model-top-right,.order-group{display:flex;align-items:center;gap:4px;flex:none}
+.order-btn{
+  width:24px;
+  height:24px;
+  padding:0;
+  border:0;
+  border-radius:6px;
+  background:transparent;
+  color:var(--muted);
+  font-size:var(--fs-meta);
+}
+.order-btn:hover:not(:disabled){
+  color:var(--text);background:var(--surface-3);
+}
+.model-card{cursor:pointer}.model-card:focus-visible{outline:1.5px solid var(--stroke-strong);outline-offset:1px}
+.usage-toolbar,.usage-head{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.usage-controls{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.usage-controls select{height:30px;max-width:180px;font-size:var(--fs-meta)}
+.hero-number{font-size:var(--fs-display);font-weight:700;line-height:1.15;letter-spacing:-.025em;font-variant-numeric:tabular-nums;margin:5px 0}
+.usage-sub{font-size:var(--fs-meta);color:var(--muted);font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+.chart-wrap{margin-top:14px;padding-top:10px;border-top:1px solid var(--stroke-soft)}
+.chart-scale,.chart-axis{display:flex;justify-content:space-between;gap:4px;font-size:var(--fs-meta);color:var(--muted);font-variant-numeric:tabular-nums}
+.chart-scale{margin-bottom:6px}.chart-axis{margin-top:5px}
+.bars{display:grid;grid-auto-flow:column;grid-auto-columns:minmax(2px,1fr);align-items:end;gap:4px;height:100px;padding:6px 2px 0;border-bottom:1px solid var(--stroke)}
+.bar-col{height:100%;display:flex;align-items:flex-end;padding:0;border:0;background:transparent}
+.bar{width:100%;min-height:2px;border-radius:2px 2px 0 0;background:var(--text-soft);opacity:.8}
+.bar.is-empty{background:var(--stroke);opacity:.6}.bar-col:hover .bar,.bar-col:focus .bar{opacity:1;background:var(--text)}
+.usage-grid{display:grid;grid-template-columns:1.15fr 1fr;gap:10px}
+.meter{height:7px;border-radius:999px;background:var(--surface-2);border:1px solid var(--stroke);overflow:hidden;display:flex;margin:10px 0 12px}
+.meter-fill{height:100%;background:var(--primary-bg);transition:width 160ms cubic-bezier(.22,1,.36,1)}
+.share-seg{height:100%}.tile-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px}
+.metric-tile{
+  min-width:0;
+  padding:4px 0 0 12px;
+  background:transparent;
+  border:0;
+  border-left:1px solid var(--stroke-soft);
+  border-radius:0;
+}
+.metric-tile:first-child{padding-left:0;border-left:0}
+.tile-label,.tile-sub{font-size:var(--fs-meta);color:var(--muted)}
+.tile-val{font-size:var(--fs-title);font-weight:650;margin:4px 0;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+.legend-list,.rank-list,.detail-list{display:grid;gap:5px}
+.legend-row,.rank-row,.detail-row{display:flex;align-items:center;justify-content:space-between;gap:10px;font-size:var(--fs-meta);font-variant-numeric:tabular-nums;min-width:0}
+.rank-row,.detail-row{padding:10px 0;border-top:1px solid var(--stroke-soft)}
+.rank-row:first-child,.detail-row:first-child{border-top:0;padding-top:2px}
+.legend-name{display:flex;align-items:center;gap:7px;min-width:0;overflow-wrap:anywhere}
+.swatch{width:8px;height:8px;border-radius:2px;flex:none;border:1px solid var(--stroke-strong)}
+.rank-right{text-align:right;flex:none}.rank-copy{min-width:0;overflow-wrap:anywhere}
+.modal.wide{width:min(690px,calc(100vw - 24px))}.modal-foot{flex-wrap:wrap}
+@media(max-width:650px){.usage-grid{grid-template-columns:1fr}}
+@media(max-width:390px){.tile-grid{grid-template-columns:1fr}.hero-right{margin-left:auto}.bars{gap:2px}.rank-row{align-items:flex-start}}
+.order-btn:disabled{opacity:.22;cursor:default}
+.order-btn:focus-visible{outline:2px solid var(--muted);outline-offset:1px}
+@media(hover:hover){
+  .order-group{opacity:0;transition:opacity 160ms cubic-bezier(.22,1,.36,1)}
+  .model-card:hover .order-group,.model-card:focus-within .order-group{opacity:1}
+}
+@media(max-width:420px){
+  .tile-grid{grid-template-columns:1fr}
+  .metric-tile,.metric-tile:first-child{padding:12px 0 0;border-left:0;border-top:1px solid var(--stroke-soft)}
+  .metric-tile:first-child{border-top:0;padding-top:0}
+}
+@media(prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<main>
+  <!-- Top Status & Action Bar -->
+  <header class="hero">
+    <div class="hero-left">
+      <div class="hero-brand">
+        <h1>模型连接</h1>
+      </div>
+      <div class="tabs" id="mainNavTabs" role="tablist" aria-label="主视图">
+        <button type="button" class="tab active" data-main-view="manage" role="tab" aria-selected="true">模型管理</button>
+        <button type="button" class="tab" data-main-view="usage" role="tab" aria-selected="false">用量统计</button>
+      </div>
+      <button id="statusPill" class="status-pill" type="button" title="查看模型挂载状态">
+        <span id="headerDot" class="dot paused"></span>
+        <span id="connectionSummary">读取状态…</span>
+      </button>
+      <span class="ver-pill" id="versionBadge">v1.4.1</span>
+    </div>
+
+    <div class="hero-right">
+      <button class="btn primary sm" id="applyNative" type="button" hidden>启用原生接入</button>
+      <button class="btn sm" id="detachNative" type="button" hidden>暂停接入</button>
+      <button type="button" class="btn icon" id="themeToggle" title="切换深色或浅色外观" aria-label="切换深色或浅色外观">
+        <svg id="themeIconMoon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/>
+        </svg>
+        <svg id="themeIconSun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" hidden>
+          <circle cx="12" cy="12" r="4.2"/>
+          <path d="M12 2.5v2.2M12 19.3v2.2M4.9 4.9l1.6 1.6M17.5 17.5l1.6 1.6M2.5 12h2.2M19.3 12h2.2M4.9 19.1l1.6-1.6M17.5 6.5l1.6-1.6"/>
+        </svg>
+      </button>
+    </div>
+  </header>
+
+  <div id="message" class="alert" role="status" aria-live="polite"></div>
+
+  <div id="manageView" class="view-stack">
+  <!-- Region 1: Compact Provider Bar -->
+  <section class="card provider-card">
+    <div class="provider-bar">
+      <span class="provider-label">服务商</span>
+      <div class="provider-select-wrap">
+        <select id="provider" aria-label="选择已保存的服务商"></select>
+        <span id="providerState" class="key-badge" hidden>待填 Key</span>
+      </div>
+      <div class="provider-actions">
+        <button class="btn sm" id="discover" type="button">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 0 0-15.5-6.3L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 15.5 6.3L21 16"/><path d="M16 16h5v5"/></svg>
+          拉取模型
+        </button>
+        <button class="btn sm ghost" id="editProviderBtn" type="button">编辑</button>
+        <button class="btn sm ghost" id="addProvider" type="button">新建</button>
+      </div>
+    </div>
+
+    <details id="providerEditor" class="provider-drawer">
+      <summary>编辑连接参数</summary>
+      <div class="grid-2">
+        <div>
+          <label class="field-label" for="name"><span>服务商名称</span></label>
+          <input id="name" type="text" autocomplete="off" placeholder="例如：OpenRouter / New API" style="width:100%">
+        </div>
+        <div>
+          <label class="field-label" for="baseUrl"><span>API 地址 (HTTPS，支持根地址或 /v1)</span></label>
+          <input id="baseUrl" type="url" autocomplete="off" placeholder="https://api.example.com 或 .../v1" style="width:100%">
+        </div>
+      </div>
+      <div style="margin-top:10px">
+        <label class="field-label" for="apiKey"><span>API Key（本机系统凭据加密存储）</span></label>
+        <div style="display:flex;gap:8px">
+          <input id="apiKey" type="password" autocomplete="new-password" placeholder="已安全保存，留空则保持原 Key" style="flex:1">
+          <button class="btn icon" id="toggleKey" type="button" aria-label="显示或隐藏 Key" title="显示或隐藏 Key" style="height:32px;width:32px">
+            <svg id="eyeOpenIcon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7-10-7-10-7z"/>
+              <circle cx="12" cy="12" r="3"/>
+            </svg>
+            <svg id="eyeOffIcon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" hidden>
+              <path d="M17.9 17.9A10.1 10.1 0 0 1 12 19c-6.4 0-10-7-10-7a18.4 18.4 0 0 1 5.1-5.9"/>
+              <path d="M9.9 4.2A9.1 9.1 0 0 1 12 4c6.4 0 10 7 10 7a18.5 18.5 0 0 1-2.2 3.2"/>
+              <line x1="2" y1="2" x2="22" y2="22"/>
+            </svg>
+          </button>
+        </div>
+      </div>
+      <div class="provider-form-foot">
+        <button class="btn sm danger" id="remove" type="button">删除服务</button>
+        <div style="display:flex;gap:6px">
+          <button class="btn sm ghost" id="cancelProviderEdit" type="button">收起</button>
+          <button class="btn sm primary" id="save" type="button">保存连接</button>
+        </div>
+      </div>
+    </details>
+  </section>
+
+  <!-- Region 2: Clean Model Shelf -->
+  <section class="card">
+    <div class="shelf-head">
+      <div class="shelf-left">
+        <div class="tabs" id="viewTabs" role="tablist">
+          <button type="button" class="tab active" data-tab="all" role="tab" aria-selected="true">当前服务 <span id="countAll">0</span></button>
+          <button type="button" class="tab" data-tab="imported" role="tab" aria-selected="false">已挂载 <span id="countImported">0</span></button>
+          <button type="button" class="tab" data-tab="available" role="tab" aria-selected="false">未导入 <span id="countAvailable">0</span></button>
+        </div>
+      </div>
+      <div class="search-wrap">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7.5"/><line x1="20" y1="20" x2="16.4" y2="16.4"/></svg>
+        <input id="filter" class="search" type="text" aria-label="搜索模型名称" placeholder="筛选模型…">
+      </div>
+    </div>
+
+    <div id="models" class="model-grid"></div>
+
+    <div class="actions-bar">
+      <div class="actions-left">
+        <button id="manualAdd" type="button" class="btn sm ghost">手动添加 ID</button>
+        <button id="selectVisible" type="button" class="btn sm ghost">全选未导入</button>
+      </div>
+      <button id="import" type="button" class="btn sm" disabled>勾选模型以添加</button>
+    </div>
+  </section>
+
+  <footer class="channel-foot">
+    <span id="isolationSummary">官方会话保持直连，第三方模型按需路由</span>
+    <button class="link-btn" id="syncNativeBtn" type="button">重新同步目录</button>
+  </footer>
+  </div>
+  <div id="usageView" class="view-stack" hidden>
+    <div class="usage-toolbar">
+      <div class="tabs" id="usageRangeTabs" role="tablist" aria-label="统计时间范围">
+        <button type="button" class="tab active" data-range="today" role="tab" aria-selected="true">今日</button>
+        <button type="button" class="tab" data-range="7d" role="tab" aria-selected="false">近 7 天</button>
+        <button type="button" class="tab" data-range="30d" role="tab" aria-selected="false">近 30 天</button>
+        <button type="button" class="tab" data-range="all" role="tab" aria-selected="false">全部</button>
+      </div>
+      <div class="usage-controls">
+        <select id="usageProvider" aria-label="按服务商筛选"></select>
+        <button type="button" class="btn sm" id="usageRefresh">刷新</button>
+        <button type="button" class="btn sm ghost" id="usageClear">清空</button>
+      </div>
+    </div>
+    <section class="card">
+      <div class="usage-head">
+        <div><div class="section-label">Token 用量</div><div id="usageTotalTokens" class="hero-number">0</div><div id="usageTokenBreakdown" class="usage-sub">输入 0 / 输出 0</div></div>
+        <span id="usageRangeLabel" class="ver-pill">今日用量</span>
+      </div>
+      <div class="chart-wrap">
+        <div class="chart-scale"><span>完成请求的时段分布</span><span id="usagePeakLabel">峰值 0</span></div>
+        <div id="usageBars" class="bars" aria-label="Token 时段分布"></div><div id="usageAxis" class="chart-axis"></div>
+      </div>
+      <p id="usageCoverage" class="inline-note">仅统计经过本插件的第三方请求，本地最多保留 90 天。</p>
+    </section>
+    <div class="usage-grid">
+      <section class="card">
+        <div class="usage-head"><span class="section-label">请求与效率</span><button type="button" class="btn xs" id="openUsageDetails">请求明细</button></div>
+        <div class="usage-head" style="margin-top:12px"><span id="usageCacheSub" class="usage-sub">缓存读取 0 Token</span><strong id="usageCacheRate" style="font-size:var(--fs-kpi)">--</strong></div>
+        <div class="meter"><div id="usageCacheBar" class="meter-fill" style="width:0%"></div></div>
+        <div class="tile-grid">
+          <div class="metric-tile"><div class="tile-label">请求总数</div><div id="usageReqCount" class="tile-val">0 次</div><div id="usageReqSub" class="tile-sub">均约 -- / 次</div></div>
+          <div class="metric-tile"><div class="tile-label">首个增量 TTFT</div><div id="usageTtft" class="tile-val">--</div><div id="usageSuccessSub" class="tile-sub">成功率 --</div></div>
+          <div class="metric-tile"><div class="tile-label">输出速率 tok/s</div><div id="usageSpeed" class="tile-val">--</div><div class="tile-sub">含推理的生成均值</div></div>
+        </div>
+      </section>
+      <section class="card">
+        <div class="usage-head"><span class="section-label">等效费用估算</span><strong id="usageTotalCost" style="font-size:var(--fs-kpi)">未声明费率</strong></div>
+        <p id="usageCostNote" class="inline-note">基于渠道公开倍率或自定义单价，非实际扣费</p>
+        <div id="usageShareBar" class="meter"></div><div id="usageCostLegend" class="legend-list"></div>
+      </section>
+    </div>
+    <section class="card">
+      <div class="usage-head" style="margin-bottom:10px"><span class="section-label">模型用量与渠道效率</span><span id="usageModelCount" class="ver-pill">0 个模型</span></div>
+      <div id="usageModelList" class="rank-list"></div>
+    </section>
+  </div>
+</main>
+
+<!-- Model Profile Modal -->
+<dialog id="modelDialog" class="modal">
+  <div class="modal-head">
+    <div style="min-width:0">
+      <h2 id="dialogModel"></h2>
+      <div class="modal-badges">
+        <span id="dialogProviderBadge" class="ver-pill"></span>
+        <span id="configSourceTag" class="ver-pill">预设容量</span>
+      </div>
+    </div>
+    <button class="btn icon" id="dialogClose" type="button" aria-label="关闭弹窗">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+    </button>
+  </div>
+
+  <div class="modal-body">
+    <!-- Group 1: Capacity -->
+    <div>
+      <div class="section-bar">
+        <span class="section-label">容量窗口</span>
+        <button type="button" class="btn xs ghost" id="syncSuggested">恢复推荐值</button>
+      </div>
+      <div class="grid-2">
+        <div>
+          <label for="context" class="field-label">
+            <span>上下文窗口</span>
+            <span id="contextPreview" class="live-cap">128K</span>
+          </label>
+          <input id="context" type="number" min="1024" max="10000000" step="1024" style="width:100%">
+          <div class="preset-bar" id="contextPresets">
+            <button type="button" class="chip-btn" data-ctx="32768">32K</button>
+            <button type="button" class="chip-btn" data-ctx="65536">64K</button>
+            <button type="button" class="chip-btn" data-ctx="128000">128K</button>
+            <button type="button" class="chip-btn" data-ctx="200000">200K</button>
+            <button type="button" class="chip-btn" data-ctx="400000">400K</button>
+            <button type="button" class="chip-btn" data-ctx="1048576">1M</button>
+          </div>
+        </div>
+        <div>
+          <label for="output" class="field-label">
+            <span>最大输出</span>
+            <span id="outputPreview" class="live-cap">16K</span>
+          </label>
+          <input id="output" type="number" min="64" max="1000000" step="128" style="width:100%">
+          <div class="preset-bar" id="outputPresets">
+            <button type="button" class="chip-btn" data-out="8192">8K</button>
+            <button type="button" class="chip-btn" data-out="16384">16K</button>
+            <button type="button" class="chip-btn" data-out="32768">32K</button>
+            <button type="button" class="chip-btn" data-out="64000">64K</button>
+            <button type="button" class="chip-btn" data-out="128000">128K</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <p class="inline-note capacity-note">快捷值为常用档位，实际容量以渠道声明为准。</p>
+
+    <!-- Group 2: Capabilities & Orchestrator Roles (Clean Hairline List) -->
+    <div class="setting-group">
+      <div class="setting-row stack-sm"><div class="setting-copy"><label class="setting-title" for="displayName">显示名称</label><span class="setting-sub">同步至原生菜单，不改变上游模型 ID</span></div><div class="setting-ctrl"><input id="displayName" type="text" maxlength="80" placeholder="留空使用模型 ID" style="width:100%"></div></div>
+      <div class="setting-row stack-sm"><div class="setting-copy"><label class="setting-title" for="apiProtocol">上游协议</label><span id="protocolHint" class="setting-sub">手动选择请求端点协议</span></div><div class="setting-ctrl"><select id="apiProtocol"><option value="chat-completions">Chat Completions (/v1/chat/completions)</option><option value="anthropic-messages">Anthropic Messages (/v1/messages)</option><option value="openai-responses">OpenAI Responses (/v1/responses)</option></select></div></div>
+      <div class="setting-row stack-sm">
+        <div class="setting-copy">
+          <label class="setting-title" for="reasoning">推理强度</label>
+          <span class="setting-sub">控制 reasoning_effort 档位</span>
+        </div>
+        <div class="setting-ctrl">
+          <select id="reasoning">
+            <option value="off">默认（不额外发送）</option>
+            <option value="none">None（关闭思考）</option>
+            <option value="minimal">Minimal</option>
+            <option value="low">Low</option>
+            <option value="medium">Medium</option>
+            <option value="high">High</option>
+            <option value="xhigh">XHigh</option>
+            <option value="max">Max</option>
+          </select>
+        </div>
+      </div>
+
+      <label class="setting-row clickable" for="supportsImages">
+        <div class="setting-copy">
+          <span class="setting-title">图片多模态 (Vision)</span>
+          <span class="setting-sub">支持在会话中传入图片与截图</span>
+        </div>
+        <input id="supportsImages" class="switch-input" type="checkbox">
+        <span class="switch-track"><span class="switch-thumb"></span></span>
+      </label>
+
+      <label class="setting-row clickable" for="allowOrchestratorExecutor">
+        <div class="setting-copy">
+          <span class="setting-title">加入 Orchestrator 执行模型</span>
+          <span class="setting-sub">开启后出现在设置页“执行模型”下拉列表</span>
+        </div>
+        <input id="allowOrchestratorExecutor" class="switch-input" type="checkbox">
+        <span class="switch-track"><span class="switch-thumb"></span></span>
+      </label>
+
+      <label class="setting-row clickable" for="allowOrchestratorPlanner">
+        <div class="setting-copy">
+          <span class="setting-title">加入 Orchestrator 规划模型</span>
+          <span class="setting-sub">开启后出现在设置页“规划模型”下拉列表</span>
+        </div>
+        <input id="allowOrchestratorPlanner" class="switch-input" type="checkbox">
+        <span class="switch-track"><span class="switch-thumb"></span></span>
+      </label>
+    </div>
+
+    <!-- Group 3: Quick Connectivity Probe -->
+    <div class="probe-box">
+      <div class="probe-left">
+        <span class="probe-label">连通性测试</span>
+        <span id="probeResult" class="probe-status idle">按需验证</span>
+      </div>
+      <div class="probe-actions">
+        <button type="button" class="btn xs" id="probeChat">对话</button>
+        <button type="button" class="btn xs" id="probeStream">流式</button>
+        <button type="button" class="btn xs" id="probeTools">工具调用</button>
+      </div>
+    </div>
+
+    <!-- Group 4: Advanced Protocol & Sampling -->
+    <details id="advancedSection" class="adv-drawer">
+      <summary>
+        <span>高级协议与采样参数</span>
+        <span class="adv-summary-right">
+          <span id="advancedBadge" class="ver-pill">默认</span>
+          <span class="adv-chevron" aria-hidden="true">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
+          </span>
+        </span>
+      </summary>
+      <div class="adv-content">
+        <div class="setting-row stack-sm">
+          <div class="setting-copy">
+            <label class="setting-title" for="maxTokensMode">输出上限字段</label>
+            <span class="setting-sub">o 系列 / GPT-5 等通常仅接受 max_completion_tokens</span>
+          </div>
+          <div class="setting-ctrl">
+            <select id="maxTokensMode">
+              <option value="both">双发兼容 (推荐)</option>
+              <option value="completion">仅 max_completion_tokens</option>
+              <option value="max_tokens">仅 max_tokens</option>
+              <option value="omit">不发送上限字段</option>
+            </select>
+          </div>
+        </div>
+
+        <label class="setting-row clickable" for="includeUsage">
+          <div class="setting-copy">
+            <span class="setting-title">流式用量统计</span>
+            <span class="setting-sub">附带 stream_options.include_usage</span>
+          </div>
+          <input id="includeUsage" class="switch-input" type="checkbox" checked>
+          <span class="switch-track"><span class="switch-thumb"></span></span>
+        </label>
+
+        <label class="setting-row clickable" for="sendPromptCacheKey">
+          <div class="setting-copy">
+            <span class="setting-title">会话缓存路由键</span>
+            <span class="setting-sub">附带 prompt_cache_key 提升多步缓存命中率</span>
+          </div>
+          <input id="sendPromptCacheKey" class="switch-input" type="checkbox">
+          <span class="switch-track"><span class="switch-thumb"></span></span>
+        </label>
+
+        <div class="setting-row stack-sm">
+          <div class="setting-copy">
+            <label class="setting-title" for="temperature">采样温度 (Temperature)</label>
+            <span class="setting-sub">推理模型建议保持默认</span>
+          </div>
+          <div class="temp-box">
+            <div class="temp-top">
+              <label class="switch-inline" for="temperatureEnabled">
+                <input id="temperatureEnabled" class="switch-input" type="checkbox">
+                <span class="switch-track sm"><span class="switch-thumb"></span></span>
+                <span>启用自定义</span>
+              </label>
+              <span id="temperatureValue" class="temp-val">默认</span>
+            </div>
+            <input id="temperature" type="range" min="0" max="2" step="0.05" disabled>
+          </div>
+        </div>
+
+        <div class="setting-row stack-sm">
+          <div class="setting-copy">
+            <label class="setting-title" for="topP">Top P 核采样</label>
+            <span class="setting-sub">留空使用默认 (0.01 至 1)</span>
+          </div>
+          <div class="setting-ctrl">
+            <input id="topP" type="number" min="0.01" max="1" step="0.01" placeholder="默认">
+          </div>
+        </div>
+
+        <div class="setting-row stack-sm"><div class="setting-copy"><label class="setting-title" for="customInputPrice">参考单价 (USD / 1M Token)</label><span class="setting-sub">可选；留空使用渠道公开费率</span></div><div class="setting-ctrl" style="display:grid;grid-template-columns:1fr 1fr;gap:6px"><input id="customInputPrice" type="number" min="0" max="10000" step="0.0001" placeholder="输入单价" aria-label="自定义输入单价"><input id="customOutputPrice" type="number" min="0" max="10000" step="0.0001" placeholder="输出单价" aria-label="自定义输出单价"></div></div>
+        <div class="adv-extra">
+          <label for="extraParams" class="field-label"><span>额外 JSON 参数（New API / 扩展字段）</span></label>
+          <textarea id="extraParams" spellcheck="false" placeholder='例如：{"enable_thinking":true,"thinking_budget":4096}'></textarea>
+          <p id="paramWarning" class="inline-note"></p>
+        </div>
+      </div>
+    </details>
+  </div>
+
+  <div class="modal-foot">
+    <button id="dialogRemove" type="button" class="btn sm danger" style="margin-right:auto">移除</button>
+    <button id="dialogCancel" type="button" class="btn sm">取消</button>
+    <button id="dialogSave" type="button" class="btn sm primary">保存并同步</button>
+  </div>
+</dialog>
+
+<dialog id="usageDetailDialog" class="modal wide" aria-label="请求明细">
+  <div class="modal-head"><div><h2>最近请求明细</h2><p class="inline-note">当前筛选范围最近 80 次请求，只记录数字摘要。</p></div><button type="button" class="btn sm" id="usageDetailClose">关闭</button></div>
+  <div class="modal-body"><div id="usageDetailList" class="detail-list"></div></div>
+</dialog>
+<script src="/preload.js"></script>
+<script src="/app.js"></script>
+</body>
+</html>
