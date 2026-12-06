@@ -37,27 +37,53 @@ function saveDraft(patch) {
 }
 
 /* ---------------- Theme Sync (Host Aux Pane + Sidebar + System) ---------------- */
-function parseColorLuminance(raw) {
+function parseColorLuminance(raw, resolveCss = true) {
   if (!raw || typeof raw !== 'string') return null;
   const v = raw.trim();
-  const hex = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(v);
+  const hex = /^#([0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})$/i.exec(v);
   if (hex) {
-    const h = hex[1].length === 3 ? hex[1].split('').map(c => c + c).join('') : hex[1];
+    const h = hex[1].length <= 4 ? hex[1].split('').map(c => c + c).join('') : hex[1];
     const r = parseInt(h.slice(0, 2), 16);
     const g = parseInt(h.slice(2, 4), 16);
     const b = parseInt(h.slice(4, 6), 16);
     return (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255;
   }
-  const rgb = /^rgba?\(\s*(\d+)[\s,]+(\d+)[\s,]+(\d+)/i.exec(v);
+  const rgb = /^rgba?\(\s*(\d+(?:\.\d+)?)[\s,]+(\d+(?:\.\d+)?)[\s,]+(\d+(?:\.\d+)?)(?:\s*[,/]|\s*\))/i.exec(v);
   if (rgb) {
     return (0.2126 * Number(rgb[1]) + 0.7152 * Number(rgb[2]) + 0.0722 * Number(rgb[3])) / 255;
   }
+  const srgb = /^color\(\s*srgb\s+([-\d.e+]+)\s+([-\d.e+]+)\s+([-\d.e+]+)(?:\s*\/|\s*\))/i.exec(v);
+  if (srgb) {
+    const channels = srgb.slice(1).map(Number);
+    if (channels.every(Number.isFinite)) return 0.2126 * channels[0] + 0.7152 * channels[1] + 0.0722 * channels[2];
+  }
+  if (resolveCss && typeof document !== 'undefined' && globalThis.CSS?.supports?.('color', v)) {
+    const probe = document.createElement('span');
+    try {
+      probe.style.cssText = 'position:fixed;visibility:hidden;pointer-events:none';
+      // Ask the browser to normalize modern color spaces without changing host tokens.
+      probe.style.color = `color(from ${v} srgb r g b)`;
+      if (!probe.style.color) probe.style.color = v;
+      (document.body || document.documentElement).append(probe);
+      return parseColorLuminance(getComputedStyle(probe).color, false);
+    } finally { probe.remove(); }
+  }
   return null;
+}
+
+function themeFromHostVars(vars) {
+  const background = vars?.['--background'] || vars?.['--vscode-editor-background'] || vars?.['--content'];
+  const backgroundLum = parseColorLuminance(background);
+  if (backgroundLum !== null) return backgroundLum < 0.55 ? 'dark' : 'light';
+  const foreground = vars?.['--foreground'] || vars?.['--vscode-foreground'];
+  const foregroundLum = parseColorLuminance(foreground);
+  return foregroundLum === null ? null : foregroundLum > 0.5 ? 'dark' : 'light';
 }
 
 function applyTheme(theme) {
   const next = theme === 'light' ? 'light' : 'dark';
   document.documentElement.dataset.theme = next;
+  document.documentElement.style.colorScheme = next;
   $('themeIconMoon').toggleAttribute('hidden', next !== 'dark');
   $('themeIconSun').toggleAttribute('hidden', next === 'dark');
   $('themeToggle').title = next === 'dark' ? '当前深色（点击切换浅色）' : '当前浅色（点击切换深色）';
@@ -66,19 +92,20 @@ function applyTheme(theme) {
 
 function initTheme() {
   const urlTheme = params.get('theme');
-  if (urlTheme === 'dark' || urlTheme === 'light') {
-    applyTheme(urlTheme);
-  } else {
-    applyTheme('dark');
-  }
+  const inlineStyle = document.documentElement.style;
+  const hostTheme = themeFromHostVars(Object.fromEntries([
+    '--background', '--vscode-editor-background', '--content', '--foreground', '--vscode-foreground',
+  ].map(name => [name, inlineStyle.getPropertyValue(name)])));
+  const systemTheme = !window.sidecar && window.parent === window &&
+    window.matchMedia?.('(prefers-color-scheme: light)')?.matches ? 'light' : 'dark';
+  applyTheme(urlTheme === 'dark' || urlTheme === 'light' ? urlTheme : hostTheme || systemTheme);
   window.addEventListener('message', e => {
     if (manualTheme) return;
     if (e.data?.type === 'bridge-host-theme' && (e.data.theme === 'dark' || e.data.theme === 'light')) {
       applyTheme(e.data.theme);
     } else if (e.data?.type === 'theme-change') {
-      const bg = e.data.payload?.cssVariables?.['--background'];
-      const lum = parseColorLuminance(bg);
-      if (lum !== null) applyTheme(lum < 0.55 ? 'dark' : 'light');
+      const detected = themeFromHostVars(e.data.payload?.cssVariables);
+      if (detected) applyTheme(detected);
     }
   });
 }
@@ -92,7 +119,8 @@ $('themeToggle').onclick = () => {
 
 /* Close floating window on Escape when no inner modal is open */
 window.addEventListener('keydown', e => {
-  if (e.key === 'Escape' && !$('modelDialog').open && !$('usageDetailDialog').open) {
+  if (e.key === 'Escape' && !e.defaultPrevented && !e.target?.closest?.('dialog') &&
+      !$('modelDialog').open && !$('usageDetailDialog').open && !$('manualAddDialog').open && !$('confirmDialog').open) {
     try {
       window.parent?.postMessage({type: 'bridge-request-close'}, '*');
     } catch {}
@@ -170,9 +198,55 @@ $('message').onclick = () => {
   $('message').style.display = 'none';
 };
 
+function askConfirm({title, body, confirmText = '确认', danger = true}) {
+  const dialog = $('confirmDialog');
+  if (pending || dialog.open) return Promise.resolve(false);
+  $('confirmTitle').textContent = title;
+  $('confirmBody').textContent = body;
+  $('confirmAccept').textContent = confirmText;
+  $('confirmAccept').classList.toggle('danger', danger);
+  dialog.returnValue = '';
+  return new Promise(resolve => {
+    dialog.addEventListener('close', () => resolve(dialog.returnValue === 'accept'), {once: true});
+    dialog.showModal();
+    $('confirmCancel').focus();
+  });
+}
+$('confirmCancel').onclick = () => $('confirmDialog').close('cancel');
+$('confirmAccept').onclick = () => $('confirmDialog').close('accept');
+$('confirmDialog').onclick = e => {if (e.target === $('confirmDialog')) $('confirmDialog').close('cancel');};
+$('confirmDialog').addEventListener('cancel', e => {e.preventDefault(); $('confirmDialog').close('cancel');});
+
+function visibleSelectableModels() {
+  if (!current || activeTab === 'imported') return [];
+  const q = $('filter').value.trim().toLowerCase();
+  const items = [...new Set(models)].filter(m => m.toLowerCase().includes(q) && !record(m, current));
+  const generatable = items.filter(m => metadata[m]?.supportsGeneration !== false);
+  return generatable.length ? generatable : items;
+}
+
+function syncControlStates() {
+  $('discover').disabled = pending || !current;
+  $('editProviderBtn').hidden = !current;
+  $('editProviderBtn').disabled = pending || !current;
+  $('manualAdd').disabled = pending || !current;
+  $('manualAdd').title = !current ? '请先保存或选择一个服务商连接' : '';
+  const targets = visibleSelectableModels();
+  const allSelected = targets.length > 0 && targets.every(m => checked.has(m));
+  $('selectVisible').hidden = activeTab === 'imported';
+  $('selectVisible').disabled = pending || !current || targets.length === 0;
+  $('selectVisible').textContent = allSelected ? '取消全选' : targets.length ? `全选未导入 (${targets.length})` : '全选未导入';
+  $('selectVisible').title = !current ? '请先选择服务商连接' : targets.length === 0 ? '当前没有可选的未导入模型，请拉取模型或调整筛选' : '';
+  const hasUsage = Boolean(usageData && ((usageData.totals?.requests || 0) > 0 || (usageData.recent?.length || 0) > 0));
+  $('usageClear').disabled = pending || !hasUsage;
+  $('openUsageDetails').disabled = pending || !(usageData?.recent?.length > 0);
+  updateImportButton();
+}
+
 function updateImportButton() {
   const btn = $('import');
   const count = checked.size;
+  btn.hidden = activeTab === 'imported' && count === 0;
   btn.disabled = pending || !current || count === 0;
   btn.classList.toggle('primary', count > 0);
   btn.textContent = count > 0 ? `导入并挂载 (${count})` : '勾选模型以添加';
@@ -209,7 +283,7 @@ async function busy(fn) {
       if (activeModel) updateProtocolHint(activeModel);
     }
     $('temperature').disabled = !$('temperatureEnabled').checked;
-    updateImportButton();
+    syncControlStates();
     renderStatus();
   }
 }
@@ -248,16 +322,53 @@ function syncKeyVisibilityIcons() {
   $('eyeOffIcon').toggleAttribute('hidden', !visible);
 }
 
+function parseHeadersJson(raw, label = '自定义请求头') {
+  const trimmed = String(raw || '').trim();
+  if (!trimmed) return {};
+  let parsed;
+  try {
+    parsed = JSON.parse(trimmed);
+  } catch {
+    throw new Error(`${label}不是有效 JSON 对象`);
+  }
+  if (!parsed || Array.isArray(parsed) || typeof parsed !== 'object') {
+    throw new Error(`${label}必须是 JSON 对象`);
+  }
+  return parsed;
+}
+
+function hasObjectEntries(rawText) {
+  const trimmed = String(rawText || '').trim();
+  if (!trimmed) return false;
+  try {
+    const parsed = JSON.parse(trimmed);
+    return Boolean(parsed && !Array.isArray(parsed) && typeof parsed === 'object' && Object.keys(parsed).length > 0);
+  } catch {
+    return true;
+  }
+}
+
+function updateProviderHeadersBadge() {
+  const custom = Boolean($('providerUserAgent').value.trim()) || hasObjectEntries($('providerHeaders').value);
+  $('providerHeadersBadge').textContent = custom ? '已自定义' : '默认';
+  return custom;
+}
+
 function fieldProvider(forceOpen = null) {
   const p = providerRecord();
   const draft = readDraft();
   if (p) {
     $('name').value = p.name || '';
     $('baseUrl').value = p.baseUrl || '';
+    $('providerUserAgent').value = p.userAgent || '';
+    $('providerHeaders').value = Object.keys(p.customHeaders || {}).length ? JSON.stringify(p.customHeaders, null, 2) : '';
   } else {
     $('name').value = draft.draftName || '';
     $('baseUrl').value = draft.draftBaseUrl || '';
+    $('providerUserAgent').value = draft.draftUserAgent || '';
+    $('providerHeaders').value = draft.draftHeaders || '';
   }
+  $('providerHeadersSection').open = updateProviderHeadersBadge();
   $('apiKey').value = '';
   $('apiKey').type = 'password';
   syncKeyVisibilityIcons();
@@ -268,6 +379,7 @@ function fieldProvider(forceOpen = null) {
   } else {
     $('providerEditor').open = !p;
   }
+  syncControlStates();
 }
 
 function renderProviders() {
@@ -280,12 +392,16 @@ function renderProviders() {
     } catch {}
     select.add(new Option(`${p.name} (${host})`, p.id));
   });
-  if (!state.providers.some(x => x.id === current)) current = state.providers[0]?.id || '';
+  if (!state.providers.some(x => x.id === current)) {
+    const saved = readDraft().providerId;
+    current = state.providers.some(x => x.id === saved) ? saved : state.providers[0]?.id || '';
+  }
   select.value = current;
   const chosen = $('usageProvider').value;
   $('usageProvider').replaceChildren(new Option('全部服务商', ''));
   for (const p of state.providers) $('usageProvider').add(new Option(p.name, p.id));
   $('usageProvider').value = state.providers.some(p => p.id === chosen) ? chosen : '';
+  syncControlStates();
 }
 
 function renderModels() {
@@ -411,7 +527,7 @@ function renderModels() {
         : '列表为空，点击上方“拉取模型”自动读取，或点左下角“手动添加 ID”';
     list.append(empty);
   }
-  updateImportButton();
+  syncControlStates();
 }
 
 function renderStatus() {
@@ -485,6 +601,14 @@ $('name').addEventListener('input', () => {
 $('baseUrl').addEventListener('input', () => {
   if (!current) saveDraft({draftBaseUrl: $('baseUrl').value});
 });
+$('providerUserAgent').addEventListener('input', () => {
+  updateProviderHeadersBadge();
+  if (!current) saveDraft({draftUserAgent: $('providerUserAgent').value});
+});
+$('providerHeaders').addEventListener('input', () => {
+  updateProviderHeadersBadge();
+  if (!current) saveDraft({draftHeaders: $('providerHeaders').value});
+});
 
 $('statusPill').onclick = () => {
   if (!pending) switchMainView('manage');
@@ -501,6 +625,7 @@ $('viewTabs').addEventListener('click', e => {
 
 $('provider').onchange = () => {
   current = $('provider').value;
+  saveDraft({providerId: current});
   models = [];
   metadata = {};
   checked.clear();
@@ -525,7 +650,12 @@ $('cancelProviderEdit').onclick = () => {
 $('addProvider').onclick = () => {
   current = '';
   $('provider').value = '';
+  models = [];
+  metadata = {};
+  checked.clear();
+  saveDraft({providerId: ''});
   fieldProvider(true);
+  renderModels();
   $('name').focus();
 };
 
@@ -537,20 +667,37 @@ $('toggleKey').onclick = () => {
 $('save').onclick = () =>
   busy(async () => {
     const before = current;
-    state = await api('save', {id: current, name: $('name').value, baseUrl: $('baseUrl').value, apiKey: $('apiKey').value});
+    const baseUrl = $('baseUrl').value.trim();
+    if (!/^https?:\/\//i.test(baseUrl)) throw new Error('请输入以 https:// 开头的服务商 API 地址（本机网关可用 http://）');
+    const customHeaders = parseHeadersJson($('providerHeaders').value, '服务商请求头');
+    state = await api('save', {
+      id: current,
+      name: $('name').value,
+      baseUrl,
+      apiKey: $('apiKey').value,
+      userAgent: $('providerUserAgent').value,
+      customHeaders,
+    });
     current = before || state.providers.at(-1)?.id || '';
-    saveDraft({draftName: '', draftBaseUrl: ''});
+    saveDraft({draftName: '', draftBaseUrl: '', draftUserAgent: '', draftHeaders: '', providerId: current});
     renderProviders();
     fieldProvider(false);
     renderModels();
     message('连接凭据已加密保存，可点击“拉取模型”选择导入');
   });
 
+for (const id of ['name', 'baseUrl', 'apiKey', 'providerUserAgent']) {
+  $(id).addEventListener('keydown', e => {
+    if (e.key === 'Enter' && !e.isComposing && !pending) {e.preventDefault(); $('save').click();}
+  });
+}
+
 $('discover').onclick = () =>
   busy(async () => {
     if (!current) throw new Error('请先选择或新建一个服务商连接');
     const d = await api('discover', {id: current});
-    models = d.models;
+    const preservedChecked = [...checked].filter(id => !record(id, current));
+    models = [...new Set([...preservedChecked, ...(d.models || [])])];
     metadata = d.metadata || {};
     if (activeTab === 'imported') {
       activeTab = 'all';
@@ -566,23 +713,54 @@ $('discover').onclick = () =>
     );
   });
 
-$('manualAdd').onclick = () => {
-  const model = prompt('输入服务商的模型 ID（例如 claude-sonnet-4-6 或 gpt-5.4）：');
-  if (!model?.trim()) return;
-  const id = model.trim();
-  if (!models.includes(id)) models.push(id);
-  if (!record(id, current)) checked.add(id);
+let manualDialogClosedAt = 0;
+$('manualAdd').onclick = e => {
+  if (pending || !current || (e?.detail === 0 && Date.now() - manualDialogClosedAt < 150)) return;
+  $('manualModelInput').value = '';
+  $('manualAddError').hidden = true;
+  $('manualAddDialog').showModal();
+  $('manualModelInput').focus();
+};
+$('manualAddDialog').addEventListener('close', () => { manualDialogClosedAt = Date.now(); });
+$('manualAddClose').onclick = $('manualAddCancel').onclick = () => $('manualAddDialog').close();
+$('manualAddDialog').onclick = e => {if (e.target === $('manualAddDialog')) $('manualAddDialog').close();};
+$('manualAddDialog').addEventListener('cancel', e => {e.preventDefault(); $('manualAddDialog').close();});
+$('manualModelInput').addEventListener('keydown', e => {
+  if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {e.preventDefault(); e.stopPropagation(); $('manualAddForm').requestSubmit();}
+});
+$('manualAddForm').onsubmit = e => {
+  e.preventDefault();
+  if (pending || !current) return;
+  const ids = [...new Set($('manualModelInput').value.split(/[\r\n,，]+/).map(id => id.trim()).filter(Boolean))];
+  if (!ids.length) {
+    $('manualAddError').textContent = '请输入至少一个模型 ID';
+    $('manualAddError').hidden = false;
+    $('manualModelInput').focus();
+    return;
+  }
+  if (ids.some(id => id.length > 240 || /\x00/.test(id))) {
+    $('manualAddError').textContent = '每个模型 ID 最多 240 个字符，且不能包含空字符';
+    $('manualAddError').hidden = false;
+    return;
+  }
+  let added = 0;
+  for (const id of ids) {
+    if (!models.includes(id)) models.push(id);
+    if (!record(id, current)) {checked.add(id); added++;}
+  }
   activeTab = 'all';
-  saveDraft({activeTab});
+  $('filter').value = '';
+  saveDraft({activeTab, filter: ''});
   document.querySelectorAll('#viewTabs .tab').forEach(b => setTabActive(b, b.dataset.tab === 'all'));
   renderModels();
+  $('manualAddDialog').close();
+  $('filter')?.focus?.();
+  message(added ? `已勾选 ${added} 个模型，点击“导入并挂载”生效` + (ids.length > added ? `；${ids.length - added} 个模型已挂载` : '') : '输入的模型均已挂载，点击对应卡片可调整参数');
 };
 
 $('selectVisible').onclick = () => {
-  const q = $('filter').value.trim().toLowerCase();
-  const items = models.filter(m => m.toLowerCase().includes(q) && !record(m, current));
-  const chatItems = items.filter(m => metadata[m]?.supportsGeneration !== false);
-  const targets = chatItems.length ? chatItems : items;
+  if (pending) return;
+  const targets = visibleSelectableModels();
   const all = targets.length > 0 && targets.every(m => checked.has(m));
   targets.forEach(m => (all ? checked.delete(m) : checked.add(m)));
   renderModels();
@@ -618,6 +796,7 @@ $('import').onclick = () =>
           temperature: null,
           topP: null,
           extraParams: {},
+          customHeaders: {},
         };
       });
     const next = [...state.selected, ...additions];
@@ -629,18 +808,24 @@ $('import').onclick = () =>
     message('模型已导入并挂载至原生菜单（Orchestrator 角色默认关闭，点击卡片可按需开启）');
   });
 
-$('remove').onclick = () =>
-  busy(async () => {
-    if (!current || !confirm('确定删除该服务商连接及其已导入模型吗？')) return;
-    state = await api('remove', {id: current});
+$('remove').onclick = async () => {
+  if (pending || !current) return;
+  const providerId = current;
+  if (!await askConfirm({title: '删除服务商', body: '确定删除该服务商连接及其已导入模型吗？', confirmText: '删除服务商'})) return;
+  await busy(async () => {
+    state = await api('remove', {id: providerId});
     current = '';
     models = [];
+    metadata = {};
+    checked.clear();
+    saveDraft({providerId: ''});
     renderProviders();
     fieldProvider();
     renderModels();
     await refresh();
     message(state.warning || '服务连接已删除');
   });
+};
 
 $('applyNative').onclick = $('syncNativeBtn').onclick = () => busy(apply);
 $('detachNative').onclick = () =>
@@ -665,16 +850,14 @@ function resolveMode(m) {
 function updateAdvancedBadge() {
   const hasCustomTemp = $('temperatureEnabled').checked;
   const hasTopP = $('topP').value.trim() !== '';
-  let hasExtra = false;
-  try {
-    hasExtra = Object.keys(JSON.parse($('extraParams').value || '{}')).length > 0;
-  } catch {
-    hasExtra = $('extraParams').value.trim().length > 0;
-  }
+  const hasExtra = hasObjectEntries($('extraParams').value);
+  const hasModelHeaders = hasObjectEntries($('modelHeaders').value);
   const custom =
     hasCustomTemp ||
     hasTopP ||
-    hasExtra || $('customInputPrice').value !== '' || $('customOutputPrice').value !== '' ||
+    hasExtra ||
+    hasModelHeaders ||
+    $('customInputPrice').value !== '' || $('customOutputPrice').value !== '' ||
     !$('includeUsage').checked ||
     $('sendPromptCacheKey').checked;
   $('advancedBadge').textContent = custom ? '已自定义' : '默认';
@@ -707,6 +890,7 @@ function openModel(m) {
   $('temperature').value = m.temperature ?? 1;
   $('temperatureValue').textContent = $('temperatureEnabled').checked ? Number(m.temperature).toFixed(2) : '默认';
   $('topP').value = m.topP ?? '';
+  $('modelHeaders').value = Object.keys(m.customHeaders || {}).length ? JSON.stringify(m.customHeaders, null, 2) : '';
   $('extraParams').value = Object.keys(m.extraParams || {}).length ? JSON.stringify(m.extraParams, null, 2) : '';
   $('probeResult').textContent = '按需验证';
   $('probeResult').className = 'probe-status idle';
@@ -785,6 +969,7 @@ $('temperature').oninput = () => {
   $('temperatureValue').textContent = Number($('temperature').value).toFixed(2);
 };
 $('topP').oninput =
+  $('modelHeaders').oninput =
   $('extraParams').oninput =
   $('includeUsage').onchange =
   $('sendPromptCacheKey').onchange =
@@ -797,15 +982,8 @@ $('modelDialog').onclick = e => {
 
 $('dialogSave').onclick = () =>
   busy(async () => {
-    const rawExtras = $('extraParams').value.trim();
-    let extras = {};
-    if (rawExtras) {
-      try {
-        extras = JSON.parse(rawExtras);
-      } catch {
-        throw new Error('额外参数不是有效 JSON 对象');
-      }
-    }
+    const extras = parseHeadersJson($('extraParams').value, '额外参数');
+    const customHeaders = parseHeadersJson($('modelHeaders').value, '模型自定义请求头');
     const old = state.selected.find(m => m.alias === editing);
     if (!old) throw new Error('该模型已删除');
     const mode = $('maxTokensMode').value;
@@ -829,6 +1007,7 @@ $('dialogSave').onclick = () =>
       temperature: $('temperatureEnabled').checked ? Number($('temperature').value) : null,
       topP: $('topP').value.trim() === '' ? null : Number($('topP').value),
       extraParams: extras,
+      customHeaders,
     };
     state = await api('select', {
       selected: state.selected.map(m => (m.alias === editing ? updated : m)),
@@ -841,17 +1020,20 @@ $('dialogSave').onclick = () =>
     message(`${updated.model} 已更新并同步（${formatTokens(updated.maxInputTokens)} / ${formatTokens(updated.maxOutputTokens)}）`);
   });
 
-$('dialogRemove').onclick = () =>
-  busy(async () => {
-    if (!confirm('确定从原生模型列表中移除该模型吗？')) return;
+$('dialogRemove').onclick = async () => {
+  if (pending || !editing) return;
+  const alias = editing;
+  if (!await askConfirm({title: '移除模型', body: '确定从原生模型列表中移除该模型吗？', confirmText: '移除模型'})) return;
+  await busy(async () => {
     state = await api('select', {
-      selected: state.selected.filter(m => m.alias !== editing),
+      selected: state.selected.filter(m => m.alias !== alias),
       defaultModel: state.defaultModel,
     });
     $('modelDialog').close();
     await refresh();
     message('模型已移除。若当前会话曾选中该模型，请在底部菜单切回其他模型');
   });
+};
 
 function protocolLabel(protocol) {
   return protocol === 'anthropic-messages' ? 'Messages' : protocol === 'openai-responses' ? 'Responses' : 'Chat';
@@ -894,10 +1076,16 @@ $('usageRangeTabs').onclick = e => {
 };
 $('usageProvider').onchange = () => refreshUsage().catch(e => message(e.message, true));
 $('usageRefresh').onclick = () => refreshUsage().catch(e => message(e.message, true));
-$('usageClear').onclick = () => busy(async () => {
-  if(!confirm($('usageProvider').value ? '清空该服务商全部本地统计记录？不影响连接配置。' : '清空全部本地统计记录？不影响连接配置。')) return;
-  await api('usage-clear', {providerId: $('usageProvider').value}); await refreshUsage();
-});
+$('usageClear').onclick = async () => {
+  if (pending) return;
+  const providerId = $('usageProvider').value;
+  const body = providerId ? '清空该服务商全部本地统计记录？不影响连接配置。' : '清空全部本地统计记录？不影响连接配置。';
+  if (!await askConfirm({title: '清空用量统计', body, confirmText: '清空统计'})) return;
+  await busy(async () => {
+    await api('usage-clear', {providerId});
+    await refreshUsage();
+  });
+};
 let usageSequence = 0;
 async function refreshUsage() {
   const seq = ++usageSequence; usageLoading = true;
@@ -962,6 +1150,7 @@ function renderUsage(data) {
   }
   if(!ranks.length) $('usageModelList').append(el('p','inline-note','当前范围没有完成的第三方请求。'));
   renderUsageDetails(data.recent || []);
+  syncControlStates();
 }
 function renderUsageDetails(recent) {
   $('usageDetailList').replaceChildren();

@@ -1,109 +1,139 @@
-# agy-model-bridge
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/banner-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="assets/banner-light.svg">
+    <img alt="agy-model-bridge" src="assets/banner-dark.svg" width="100%">
+  </picture>
+</p>
 
-将第三方模型接入 Antigravity 原生会话模型菜单与可选的 Orchestrator 执行、规划模型列表。文件读写、命令执行和工具审批继续使用宿主引擎。管理界面采用黑白主题，支持紧凑浮窗、点击外部收起及保留当前编辑状态。
+<p align="center">
+  <a href="#快速安装">快速安装</a> &nbsp;/&nbsp;
+  <a href="#界面预览">界面预览</a> &nbsp;/&nbsp;
+  <a href="#上游协议与模型管理">协议与管理</a> &nbsp;/&nbsp;
+  <a href="docs/architecture.md">运行时架构</a> &nbsp;/&nbsp;
+  <a href="docs/native-compatibility.md">宿主兼容指南</a> &nbsp;/&nbsp;
+  <a href="SECURITY.md">安全与信任边界</a>
+</p>
 
-## 功能
+---
 
-### 三种上游协议
+**agy-model-bridge** 将第三方模型直接挂载进 Antigravity 原生会话底部模型菜单及可选的 Orchestrator 执行、规划模型列表。文件读写、命令执行与工具审批继续使用宿主原生引擎，管理界面采用纯黑白极简设计，支持侧栏紧凑浮窗与辅助面板两种入口。
 
-| 协议 | 上游路径 | 适配内容 |
-| --- | --- | --- |
-| OpenAI Chat Completions | `/v1/chat/completions` | 文本、工具调用、流式增量、推理与用量 |
-| Anthropic Messages | `/v1/messages` | 工具调用与结果、图片/PDF、缓存断点、签名思考块、原生用量 |
-| OpenAI Responses | `/v1/responses` | 平铺函数工具、结构化输出、推理摘要、加密推理状态、原生用量 |
+### 核心特性
 
-上游协议由用户在模型弹窗中手动选择：Chat Completions、Anthropic Messages 或 OpenAI Responses。新导入模型默认使用 Chat Completions，不会根据域名、模型名或渠道元数据自动切换；需要 Messages 或 Responses 时请显式选择并保存。不支持的附件、响应或流式异常结束会明确报错，当前主要承接宿主函数工具。
+- **原生目录与角色融合**：支持改名、上下调整菜单顺序，并可按模型独立授权加入 Orchestrator 执行或规划候选列表（默认均关闭）。
+- **三种显式上游协议**：手动指定 `Chat Completions`、`Anthropic Messages` 或 `OpenAI Responses`，不按模型名或域名暗中切换；上游异常直接报错，绝不静默降级至其他模型。
+- **双通道严格隔离**：官方会话保持直连且空闲自动归位；第三方请求重新构造鉴权头与可选自定义 `User-Agent` / 请求头，API Key 经本机 Windows DPAPI 加密保存。
+- **90 天本地白名单账本**：按本地时区聚合 Token、缓存命中率、首个增量延迟（TTFT）、输出速率与等效费用估算，仅保存数字摘要，不落盘提示词、回复正文或思考内容。
 
-Messages 支持按型号采用预算思考或自适应思考，并在工具、系统指令和最近用户块设置临时缓存断点。缓存是否命中取决于上游支持、前缀与长度要求，插件不保证命中。Responses 默认使用 `store: false`，在工具循环中保留可用的加密推理项。
+---
 
-### 模型管理
+## 界面预览
 
-- 显示名称与上游模型 ID 分离，改名不改变请求目标。
-- 在“已挂载”页通过上移、下移调整顺序，同步至原生模型目录。
-- 每个模型独立授权加入 Orchestrator 执行或规划候选列表，默认均关闭。
-- 上下文与输出容量支持自由输入，并提供 32K、64K、128K、200K、400K、1M 常用快捷档位；实际可用窗口以服务商渠道声明为准。
-- 容量标签区分渠道声明、预设和自定义来源；输出余量保护采用字节估算值，不能替代上游分词器。
-- 调用次数、时段趋势与最近请求明细集中在“用量统计”页查看。
+> 以下截图均来自本地隔离环境中的合成演示数据，不包含真实凭据或个人会话信息。
 
-### 本地用量统计
+**模型管理与角色授权**
 
-“用量统计”提供今日、近 7 天、近 30 天和全部保留记录的时段趋势，支持服务商筛选、模型档位排行及最近请求明细。
+![模型管理界面预览](assets/preview-manage.png)
 
-- 仅统计经过本插件的第三方生成请求，不包含官方模型调用。
-- 输入包含缓存读取，输出包含上游报告的推理 Token；总量不重复相加。
-- 上游未返回用量时显示缺失覆盖情况，不将未知计为已测得的零消耗。
-- TTFT 指请求开始到首个有效文本、思考或工具增量的等待时间；生成速率按上游输出 Token 与生成时间计算，缓冲返回时仅为近似值。
-- 费用依据渠道公开倍率、按次价格或可选自定义输入/输出单价估算；未设费率显示未知。缓存折扣、渠道分组倍率、阶梯价及实际扣费可能不同，估算不是实际账单。
-- 数据在本地保留最多 90 天，最近摘要保留 120 条；明细最多展示当前范围的 80 条。可清空全部或指定服务商的统计，不影响连接配置。
-- 用量账本只允许保存模型标识、状态、数值与耗时，不存储提示词、回复正文、密钥或思考正文。
+**本地用量与渠道效率统计**
 
-## 环境要求与安装
+![用量统计界面预览](assets/preview-usage.png)
+
+---
+
+## 快速安装
 
 ### 环境要求
 
-- Windows 10 / 11（凭据加密依赖 Windows DPAPI，暂不支持 macOS / Linux）。
-- Node.js >= 22 并加入 PATH；无需 `npm install`，克隆仓库需 Git。
-- Antigravity（已验证 2.37.0，后续版本见[兼容指南](docs/native-compatibility.md)）。
+- **Windows 10 / 11**（凭据加密依赖 Windows DPAPI，暂不支持 macOS / Linux）。
+- **Node.js >= 22** 并加入 `PATH`；纯内置标准库实现，无需执行 `npm install`。
+- **Antigravity**（已实机验证 `2.37.0` 与 `2.38.0`，兼容机制见[宿主兼容指南](docs/native-compatibility.md)）。
 
 ### 安装
 
 ```powershell
 git clone https://github.com/zjyzip/agy-model-bridge.git
 cd agy-model-bridge
-.\install.ps1  # 也可运行：node .\manage.mjs setup
+.\install.ps1  # 也可直接运行：node .\manage.mjs setup
 ```
 
-默认安装至 `%USERPROFILE%\.gemini\config\plugins\agy-model-bridge`。在 Antigravity 的 `Customizations -> Plugins` 中确认“第三方模型”已启用，即可打开左侧“模型连接”。
+默认安装至 `%USERPROFILE%\.gemini\config\plugins\agy-model-bridge`。在 Antigravity 的 `Customizations -> Plugins` 中确认“第三方模型”已启用，即可点击左侧栏 **“模型连接”** 打开管理浮窗：
 
-### 更新
+1. 保存服务商名称、API 地址与 API Key（遇网关盾拦截可在折叠栏配置第三方专用 `User-Agent` 或附加请求头）。
+2. 点击“拉取模型”或左下角“手动添加 ID”，勾选目标模型后点击 **“导入并挂载”**。
+3. 点击已挂载模型卡片，按需调整显示名称、上游协议、容量窗口、推理强度或 Orchestrator 角色开关。
+4. 在原生会话底部菜单选择模型即可开始对话，完成后在“用量统计”查看趋势与明细。
 
-先结束活跃生成，在 `Customizations -> Plugins` 暂时关闭“第三方模型”（或退出客户端），在源码目录执行 `git pull --ff-only` 后重新运行 `.\install.ps1`（或 `node .\manage.mjs setup`），再重新启用插件。本地连接与统计自动保留。
+### 更新、暂停与卸载
 
-### 暂停与卸载
-
-- **仅暂停**：在管理浮窗点击“暂停”，或在插件目录运行 `node manage.mjs detach`。
-- **卸载**：先结束活跃会话，在 `Customizations -> Plugins` 关闭“第三方模型”（或退出客户端），再运行：
+- **更新**：先结束活跃生成，在 `Customizations -> Plugins` 暂时关闭“第三方模型”（或退出客户端），在源码目录执行 `git pull --ff-only` 后重新运行 `.\install.ps1`（或 `node .\manage.mjs setup`），再重新启用插件；本地连接与统计自动保留。
+- **仅暂停**：在管理浮窗点击“暂停接入”，或执行 `node manage.mjs detach`。
+- **完整卸载**：先结束活跃会话并在 `Customizations -> Plugins` 关闭“第三方模型”（或退出客户端），再执行：
 
 ```powershell
 & "$env:USERPROFILE\.gemini\config\plugins\agy-model-bridge\uninstall.ps1"
 # Node 入口：node "$env:USERPROFILE\.gemini\config\plugins\agy-model-bridge\manage.mjs" uninstall
 ```
 
-默认保留 `plugin_data/agy-model-bridge` 下的连接与统计；如需一并清除，追加 `-PurgeData`（Node：`--purge-data`）。**数据清除不可撤销。**
+默认保留 `plugin_data/agy-model-bridge` 下的加密连接与统计；如需彻底清除，追加 `-PurgeData`（Node：`--purge-data`，清除不可撤销）。
 
-## 使用
+---
 
-1. 打开左侧“模型连接”，保存服务商名称、API 地址与 API Key。
-2. 拉取模型或手动添加 ID，勾选后“导入并挂载”。
-3. 点击已挂载模型，配置显示名称、协议、容量、推理及可选 Orchestrator 角色，保存并同步。
-4. 在“已挂载”页上移、下移调整模型菜单顺序。
-5. 在原生会话底部菜单选择模型，完成请求后打开“用量统计”查看摘要。
+## 上游协议与模型管理
 
-连接测试按照已保存档位的协议运行，包括对话、流式与两轮工具回传。测试会向所选上游发送合成提示，可能产生服务商费用。
+### 三种上游协议
 
-## 项目结构
+| 协议 | 上游路径 | 适配内容 |
+| --- | --- | --- |
+| OpenAI Chat Completions | `/v1/chat/completions` | 文本、函数工具调用、流式增量、推理字段与用量 |
+| Anthropic Messages | `/v1/messages` | 函数工具与结果、图片/PDF、临时缓存断点、预算/自适应思考、签名块续接 |
+| OpenAI Responses | `/v1/responses` | 平铺函数工具、结构化输出、推理摘要、`store: false` 加密推理续接 |
+
+新导入模型默认使用 Chat Completions；需要 Messages 或 Responses 时请在模型弹窗中手动选择并保存。Messages 会自动在工具、系统指令与最近用户块设置最多三个临时缓存断点（实际命中取决于上游规则）；Responses 默认开启无状态加密推理续接。连接测试探针（对话、流式、工具调用）按当前保存协议发起真实合成请求，可能产生渠道费用。
+
+### 容量、请求头与统计口径
+
+- **容量窗口**：支持自由输入上下文与最大输出，提供 `32K / 64K / 128K / 200K / 400K / 1M` 常用快捷值；实际支持上限以服务商渠道声明为准，输出余量保护使用字节估算值。
+- **自定义请求头**：支持在服务商或单模型高级设置中附加受校验的可见 ASCII 请求头（如 `User-Agent`、`anthropic-beta`、网关标识头），自动拦截覆盖鉴权与宿主内部保留头，且绝不触碰官方通道。
+- **本地统计口径**：输入包含缓存读取，输出包含推理 Token，总 Token 不重复相加；上游未返回用量时不计为零消耗。费用按渠道公开倍率、按次价格或自定义单价做等效估算，不代表实际账单扣费。
+
+---
+
+## 本地数据、目录结构与核验
+
+运行数据独立存放在 `%USERPROFILE%\.gemini\antigravity\plugin_data\agy-model-bridge\`，不写入源码目录：
+`connections.json`（连接与 DPAPI 加密凭据）、`native-settings.json`（接入开关）、`native-sessions.json` / `native-executor-sessions.json`（会话哈希路由）、`native-slots.json`（目录槽位）、`native-signatures.json`（Chat 工具签名缓存）、`usage-ledger.json`（90 天用量账本）与 `runtime.json`（本地进程端口与令牌，请勿公开）。Messages 与 Responses 的推理续接项仅在隔离内存中最多保留 512 项，进程重启后自动清空。
+
+<details>
+<summary><strong>查看项目目录结构</strong></summary>
 
 ```text
 agy-model-bridge/
 ├── plugin.json                    # 插件清单、版本与图标入口
-├── package.json                   # 运行依赖约束与测试命令
+├── package.json                   # 运行依赖约束与测试脚本
 ├── LICENSE                        # MIT 开源许可证
 ├── .gitignore                     # 本地数据与临时文件忽略规则
 ├── install.ps1                    # Windows PowerShell 安装与更新入口
 ├── uninstall.ps1                  # Windows PowerShell 停止与卸载入口
 ├── manage.mjs                     # setup/install/status/apply/detach/stop/uninstall
-├── launch.mjs                     # 管理界面打开入口
+├── launch.mjs                     # 独立浏览器打开管理界面入口
 ├── SECURITY.md                    # 安全机制、隔离设计与信任边界
-├── assets/logo.svg                # 单色插件图标
+├── assets/
+│   ├── logo.svg                   # 单色插件图标
+│   ├── banner-dark.svg            # 深色主题架构头图
+│   ├── banner-light.svg           # 浅色主题架构头图
+│   ├── preview-manage.png         # 模型管理脱敏预览图
+│   └── preview-usage.png          # 用量统计脱敏预览图
 ├── lib/
-│   ├── store.mjs                  # 连接、档位、凭据与输入校验
+│   ├── store.mjs                  # 连接、档位、请求头校验与 DPAPI 凭据
 │   ├── runtime.mjs                # 守护进程健康检查和版本协调
 │   ├── installer.mjs              # 安装目录校验、安全停止与卸载
 │   ├── provider.mjs               # 模型发现、能力元数据与合成探针
 │   ├── schema-adapter.mjs         # Schema 规范化、附件与工具历史转换
 │   ├── sse-transport.mjs          # SSE 切帧、连接重试与错误提取
 │   ├── signature-vault.mjs        # 工具调用思考签名的暂存与重放
-│   ├── protocols.mjs              # 协议选择、端点/请求头、用量归一化
+│   ├── protocols.mjs              # 协议选择、端点/请求头合并与用量归一化
 │   ├── protocol-state.mjs         # 有界内存中的协议续接状态
 │   ├── protocol-anthropic.mjs     # Messages 请求和响应适配
 │   ├── protocol-responses.mjs     # Responses 请求和响应适配
@@ -114,16 +144,16 @@ agy-model-bridge/
 │   ├── native-sessions.mjs        # 会话和混合执行路由映射
 │   ├── native-host.mjs            # 宿主目录挂载与状态检查
 │   ├── native-renderer.mjs        # 运行时 slice、缓存和角色 provider 定位
-│   ├── native-model-refresh.mjs   # 临时切换端点与归位
+│   ├── native-model-refresh.mjs   # 独立预检、临时切换端点与归位
 │   ├── native-model-state.mjs     # 模型目录、顺序与角色同步
 │   ├── native-request-hooks.mjs   # 发送、审批、分支继承钩子
-│   └── sidebar.mjs                # 侧栏入口和浮窗生命周期
+│   └── sidebar.mjs                # 侧栏入口、CDP 绑定注入和浮窗生命周期
 ├── sidecars/manager/
 │   ├── main.mjs                   # 托管代理、后台服务和管理 API
 │   └── sidecar.json               # 托管启动配置
 ├── ui/
-│   ├── index.html                 # 黑白主题、模型管理和统计布局
-│   └── app.js                     # 页面交互与非密钥草稿暂存
+│   ├── index.html                 # 黑白主题、沙箱弹窗与统计布局
+│   └── app.js                     # 页面交互、主题同步与非密钥草稿暂存
 ├── skills/model-connections/
 │   └── SKILL.md                   # 智能体功能与操作说明
 ├── docs/
@@ -132,38 +162,19 @@ agy-model-bridge/
 └── test/                          # 隔离单元、集成和 UI 契约测试
 ```
 
-## 本地数据与续接限制
+</details>
 
-运行数据存放在独立的 `plugin_data/agy-model-bridge/`，不写入源码目录：
+### 维护与验证
 
-- `connections.json`：连接、模型档位与加密凭据。
-- `native-settings.json`：原生接入偏好。
-- `native-sessions.json`、`native-executor-sessions.json`：会话哈希到模型的路由映射。
-- `native-slots.json`：原生目录编号分配。
-- `native-signatures.json`：Chat Completions 工具调用思考签名缓存。
-- `usage-ledger.json`：用量聚合与有限请求摘要。
-- `runtime.json`：本地进程端口与鉴权令牌，不应公开。
-
-Messages 签名思考块与 Responses 加密推理项另外保留在按会话、档位、协议和调用 ID 隔离的内存中，最多 512 项，不写入用量账本。守护进程重启或状态淘汰会清空这些续接项；不能保证跨重启仍完整保留上游推理状态，必要时应开启新一轮对话。
-
-## 维护与验证
-
-在插件根目录执行：
-
-```text
+```powershell
 node manage.mjs status
 node manage.mjs apply
 node manage.mjs detach
 node --test test/*.test.mjs
 ```
 
-自动化测试使用隔离目录和合成响应，不调用真实付费上游。支持三种协议的成功、失败、流式截断、两轮工具调用、状态隔离、档位与排序、用量聚合和隐私字段校验。模型渠道真实兼容性仍需通过所选服务商实测。
-
-当前版本已在 Antigravity 2.37.0 验证目录挂载、重复同步、暂停清理和已授权的 Orchestrator 角色同步。定位按运行时对象语义及模型缓存调用关系执行，不写死压缩变量名，也不向 Redux 提交试探动作。未来版本改变结构时仍可能需要适配；定位缺失或歧义会明确失败，恢复官方端点的步骤不依赖模型 slice 定位。
-
-`node test/live-official-audit.mjs` 会实际读取官方账号、目录、实验和额度状态，并临时切换挂载状态，结束后恢复原开关；不发起模型生成。`node test/live-native-smoke.mjs` 会调用保存的第三方模型验证原生工具流程，可能计费。原生宿主兼容机制、诊断与升级核验见 [docs/native-compatibility.md](docs/native-compatibility.md)；凭据保护、请求隔离、本地数据及已知安全边界见 [SECURITY.md](SECURITY.md)。
-
+自动化测试在隔离临时目录内使用合成响应运行，不调用真实付费上游。`node test/live-official-audit.mjs` 用于实机无生成对照审计并自动恢复原启用状态；`node test/live-native-smoke.mjs` 会调用已保存第三方模型验证原生工具往返（可能产生渠道费用）。详细机制见 [docs/architecture.md](docs/architecture.md)、[docs/native-compatibility.md](docs/native-compatibility.md) 与 [SECURITY.md](SECURITY.md)。
 
 ## 开源协议
 
-本项目采用 [MIT License](LICENSE)。分发源码或实质部分时须保留许可证与版权声明。`package.json` 保留 `private: true` 仅用于防止误发布到 npm，不限制遵循 MIT 协议使用本项目。
+本项目基于 [MIT License](LICENSE) 开源。

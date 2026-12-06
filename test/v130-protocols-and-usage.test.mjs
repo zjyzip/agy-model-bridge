@@ -4,6 +4,7 @@ import {mkdtempSync, rmSync, readFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {createServer} from 'node:http';
+import {runInNewContext} from 'node:vm';
 const temp=mkdtempSync(join(tmpdir(),'agy-v130-'));
 process.env.AGY_MODEL_BRIDGE_TEST_ROOT=temp;
 const {endpoint,saveProvider,selectModels,atomicJson,load}=await import('../lib/store.mjs');
@@ -307,6 +308,57 @@ test('common capacity shortcuts do not imply capabilities or reject existing cus
  assert.throws(()=>selectModels([{...large,maxOutputTokens:3000000}]),/不超过上下文窗口/);
 });
 
+test('UI custom properties use isolated --mb- namespace and survive host preload inline variables',()=>{
+ const html=readFileSync(new URL('../ui/index.html',import.meta.url),'utf8');
+ const app=readFileSync(new URL('../ui/app.js',import.meta.url),'utf8');
+ const declarations=[...html.matchAll(/(--[a-z][a-z0-9-]*)\s*:/g)].map(m=>m[1]);
+ const references=[...html.matchAll(/var\(\s*(--[a-z][a-z0-9-]*)/g)].map(m=>m[1]);
+ assert.ok(declarations.length>60);assert.ok(references.length>100);
+ for(const name of [...declarations,...references])assert.ok(name.startsWith('--mb-'),name);
+ for(const name of references)assert.ok(declarations.includes(name),'Missing declaration '+name);
+ const palette=theme=>html.match(new RegExp('html\\[data-theme="'+theme+'"\\] body\\{([\\s\\S]*?)\\}'))?.[1];
+ assert.match(palette('dark'),/--mb-text-muted:#94949e;/);
+ assert.match(palette('light'),/--mb-text-muted:#63636e;/);
+ assert.doesNotMatch(html,/var\(\s*--(?:muted|background|foreground)\b/);
+ const helpers=app.slice(app.indexOf('function parseColorLuminance('),app.indexOf('function applyTheme('));
+ const {parseColorLuminance:lum,themeFromHostVars:detect}=runInNewContext(helpers+';({parseColorLuminance,themeFromHostVars})');
+ for(const [color,theme] of [['#070708','dark'],['#fafafa','light'],['#000','dark'],['#ffff','light'],['#000000ff','dark'],['rgb(7 7 8)','dark'],['rgb(250 250 250 / 1)','light'],['rgba(250.5, 250, 250, 1)','light'],['color(srgb 0.02 0.02 0.03)','dark']]){
+   assert.equal(detect({'--background':color}),theme,color);
+   assert.ok(Number.isFinite(lum(color)),color);
+ }
+ assert.equal(detect({'--vscode-editor-background':'#fafafa'}),'light');
+ assert.equal(detect({'--content':'#070708'}),'dark');
+ assert.equal(detect({'--foreground':'#ffffff'}),'dark');
+ assert.equal(detect({'--vscode-foreground':'#111113'}),'light');
+ assert.equal(detect({'--muted':'rgb(255 255 255 / 0.042)'}),null);
+ assert.equal(detect({'--background':'#070708','--muted':'rgb(255 255 255 / 0.042)'}),'dark');
+ assert.equal(lum('invalid'),null);assert.equal(detect(undefined),null);
+ // Execute the actual initialization and message handlers with synthetic host state.
+ const themeSource=app.slice(app.indexOf('function parseColorLuminance('),app.indexOf('/* Close floating window'));
+ const fixture=({urlTheme=null,host={},standalone=false,systemLight=false}={})=>{
+   const root={dataset:{},style:{getPropertyValue:name=>host[name]||''}};
+   const controls=new Map(),events={};
+   const window={addEventListener:(type,fn)=>{events[type]=fn},matchMedia:()=>({matches:systemLight})};
+   window.parent=standalone?window:{};if(!standalone)window.sidecar={};
+   const sandbox={document:{documentElement:root},window,params:{get:()=>urlTheme},
+     $:id=>{if(!controls.has(id))controls.set(id,{toggleAttribute:()=>{}});return controls.get(id)}};
+   runInNewContext('let manualTheme=null,usageData=null;'+themeSource,sandbox);
+   return {root,controls,message:data=>events.message({data})};
+ };
+ const pane=fixture({host:{'--background':'#fafafa'}});
+ assert.equal(pane.root.dataset.theme,'light');assert.equal(pane.root.style.colorScheme,'light');
+ pane.message({type:'theme-change',payload:{cssVariables:{'--background':'#070708','--muted':'rgb(255 255 255 / 0.042)'}}});
+ assert.equal(pane.root.dataset.theme,'dark');
+ pane.controls.get('themeToggle').onclick();assert.equal(pane.root.dataset.theme,'light');
+ pane.message({type:'theme-change',payload:{cssVariables:{'--background':'#070708'}}});
+ assert.equal(pane.root.dataset.theme,'light','Manual selection remains authoritative');
+ const sidebar=fixture({urlTheme:'dark',host:{'--background':'#fafafa'}});
+ assert.equal(sidebar.root.dataset.theme,'dark','URL overrides preloaded host state');
+ sidebar.message({type:'bridge-host-theme',theme:'light'});assert.equal(sidebar.root.dataset.theme,'light');
+ assert.equal(fixture({standalone:true,systemLight:true}).root.dataset.theme,'light');
+ assert.equal(fixture().root.dataset.theme,'dark');
+});
+
 test('management footer omits duplicate counters and keeps accessible sync and usage views',()=>{
  const html=readFileSync(new URL('../ui/index.html',import.meta.url),'utf8');
  const app=readFileSync(new URL('../ui/app.js',import.meta.url),'utf8');
@@ -317,4 +369,133 @@ test('management footer omits duplicate counters and keeps accessible sync and u
  assert.match(html,/id="usageView"/);assert.match(html,/id="usageDetailDialog"/);
  assert.match(html,/<button id="statusPill"[^>]*type="button"/);
  assert.doesNotMatch(html,/transition:\s*all\b|font-size:\s*10(?:\.5)?px/);
+});
+
+
+test('sandbox dialogs and option B controls handle cancellation, empty states and busy recovery',async()=>{
+ const html=readFileSync(new URL('../ui/index.html',import.meta.url),'utf8');
+ const app=readFileSync(new URL('../ui/app.js',import.meta.url),'utf8');
+ assert.doesNotMatch(app,/\b(?:prompt|confirm|alert)\s*\(/);
+ const ids=new Set([...html.matchAll(/\bid="([^"]+)"/g)].map(m=>m[1]));
+ for(const [,id] of app.matchAll(/\$\('([^']+)'\)/g))assert.ok(ids.has(id),'Missing DOM ID '+id);
+ for(const id of ['manualAddDialog','manualModelInput','manualAddForm','confirmDialog','confirmCancel','confirmAccept'])assert.ok(ids.has(id));
+ const controls=new Map(),calls={api:[],draft:[],messages:[],parent:0};
+ const node=id=>{
+   if(!controls.has(id)){
+     const listeners=new Map();
+     controls.set(id,{value:'',open:false,returnValue:'',disabled:false,hidden:false,textContent:'',dataset:{},checked:false,
+       classList:{toggle(){},add(){},remove(){}},focus(){this.focused=true},
+       addEventListener(type,fn,opts){const list=listeners.get(type)||[];list.push({fn,once:opts?.once});listeners.set(type,list)},
+       emit(type,event={}){for(const entry of [...(listeners.get(type)||[])]){if(entry.once)listeners.set(type,listeners.get(type).filter(x=>x!==entry));entry.fn(event)}},
+       showModal(){this.open=true},close(value=''){this.returnValue=value;this.open=false;this.emit('close')},
+       click(){if(!this.disabled)return this.onclick?.({target:this})},
+       requestSubmit(){return this.onsubmit?.({preventDefault(){}})},
+     });
+   }
+   return controls.get(id);
+ };
+ for(const id of ids)node(id);
+ const tabs=['all','available','imported'].map(tab=>({dataset:{tab}}));
+ const windowEvents={};
+ const context={pending:false,current:'',activeTab:'all',models:[],metadata:{},checked:new Set(),editing:null,usageData:null,
+   state:{providers:[{id:'p'}],selected:[]},$:node,
+   document:{body:{classList:{add(){},remove(){}}},querySelectorAll:selector=>selector==='button'?[...controls.values()]:tabs},
+   window:{addEventListener:(type,fn)=>{windowEvents[type]=fn},parent:{postMessage(){calls.parent++}}},
+   message:(...args)=>calls.messages.push(args),saveDraft:patch=>calls.draft.push(patch),setTabActive(){},renderStatus(){},updateProtocolHint(){},
+   api:async(action,body)=>{calls.api.push({action,body});return {providers:[],selected:[]}},
+   renderProviders(){},fieldProvider(){},refresh:async()=>{},
+ };
+ context.renderModels=()=>context.syncControlStates();
+ const slice=(start,end)=>{const a=app.indexOf(start),b=app.indexOf(end,a+start.length);assert.ok(a>=0&&b>a);return app.slice(a,b)};
+ runInNewContext(slice('function askConfirm(','function syncCapacityPreviews(')+
+   slice('function record(','function syncProviderKeyBadge(')+slice('async function busy(','function providerById(')+
+   slice('let manualDialogClosedAt =',"$('import').onclick =")+
+   slice("$('remove').onclick =","$('applyNative').onclick =")+
+   slice("$('addProvider').onclick =","$('toggleKey').onclick =")+
+   slice('/* Close floating window','/* ---------------- Formatting'),context);
+ context.syncControlStates();
+ for(const id of ['manualAdd','discover','selectVisible','import','usageClear','openUsageDetails'])assert.equal(node(id).disabled,true,id);
+ context.current='p';context.models=['mounted','alpha','beta','embed','alpha'];
+ context.state.selected=[{providerId:'p',model:'mounted'}];context.metadata={embed:{supportsGeneration:false}};
+ context.syncControlStates();
+ assert.equal(node('selectVisible').textContent,'全选未导入 (2)');
+ assert.equal(node('manualAdd').disabled,false);
+ node('selectVisible').click();assert.deepEqual([...context.checked],['alpha','beta']);
+ assert.equal(node('selectVisible').textContent,'取消全选');
+ node('selectVisible').click();assert.equal(context.checked.size,0);
+ node('filter').value='beta';context.syncControlStates();node('selectVisible').click();
+ assert.deepEqual([...context.checked],['beta']);
+ node('filter').value='missing';context.syncControlStates();assert.equal(node('selectVisible').disabled,true);
+ context.activeTab='imported';context.syncControlStates();assert.equal(node('selectVisible').hidden,true);
+ context.checked.clear();context.syncControlStates();assert.equal(node('import').hidden,true);
+ context.activeTab='all';node('filter').value='';context.models=[];context.syncControlStates();
+ assert.equal(node('selectVisible').disabled,true);
+ await context.busy(async()=>{});assert.equal(node('selectVisible').disabled,true,'busy completion must retain empty-state disablement');
+ context.usageData={totals:{requests:3},recent:[]};context.syncControlStates();
+ assert.equal(node('usageClear').disabled,false);assert.equal(node('openUsageDetails').disabled,true);
+ context.usageData.recent=[{}];context.syncControlStates();assert.equal(node('openUsageDetails').disabled,false);
+ // The modal opens even though the iframe cannot show native prompt/confirm windows.
+ node('manualAdd').click();assert.equal(node('manualAddDialog').open,true);
+ node('manualModelInput').value='  ';node('manualAddForm').requestSubmit();
+ assert.equal(node('manualAddError').hidden,false);assert.equal(node('manualAddDialog').open,true);
+ node('manualModelInput').value='x'.repeat(241);node('manualAddForm').requestSubmit();
+ assert.equal(context.models.length,0,'invalid IDs never mutate the local list');
+ node('manualModelInput').value='alpha, alpha，mounted\nbeta';node('filter').value='hidden-by-filter';
+ node('manualModelInput').emit('keydown',{key:'Enter',shiftKey:true,isComposing:false,preventDefault(){assert.fail('Shift+Enter should insert a newline')}});
+ assert.equal(node('manualAddDialog').open,true);
+ node('manualModelInput').emit('keydown',{key:'Enter',shiftKey:false,isComposing:true,preventDefault(){assert.fail('IME input should not submit')}});
+ node('manualModelInput').emit('keydown',{key:'Enter',shiftKey:false,isComposing:false,preventDefault(){},stopPropagation(){}});
+ assert.equal(node('manualAddDialog').open,false);assert.equal(node('filter').value,'');
+ node('manualAdd').onclick({detail:0});assert.equal(node('manualAddDialog').open,false,'same keyboard activation must not reopen modal');
+ node('manualAdd').onclick({detail:1});assert.equal(node('manualAddDialog').open,true,'pointer clicks can immediately reopen modal');
+ node('manualAddDialog').close();
+ assert.equal(node('filter').focused,true,'submission moves focus away from the opener');
+ assert.deepEqual([...context.checked],['alpha','beta']);assert.equal(context.activeTab,'all');
+ assert.equal(calls.api.length,0,'manual IDs remain local until explicitly imported');
+ assert.match(calls.messages.at(-1)[0],/1 个模型已挂载/);
+ node('manualAdd').click();node('manualModelInput').value='mounted';node('manualAddForm').requestSubmit();
+ assert.match(calls.messages.at(-1)[0],/均已挂载/);
+ node('manualAdd').click();node('manualAddDialog').emit('cancel',{preventDefault(){}});
+ assert.equal(node('manualAddDialog').open,false);
+ // Each dismissal must settle the promise to false and must not reach a mutation API.
+ for(const dismiss of ['button','escape','backdrop','close']){
+   const question=context.askConfirm({title:'Synthetic confirmation',body:'Synthetic body',confirmText:'Delete'});
+   assert.equal(node('confirmDialog').open,true);assert.equal(context.pending,false);
+   if(dismiss==='button')node('confirmCancel').click();
+   else if(dismiss==='escape')node('confirmDialog').emit('cancel',{preventDefault(){}});
+   else if(dismiss==='backdrop')node('confirmDialog').onclick({target:node('confirmDialog')});
+   else node('confirmDialog').close();
+   assert.equal(await question,false,dismiss);
+ }
+ const accepted=context.askConfirm({title:'Approve',body:'Synthetic only'});
+ assert.equal(await context.askConfirm({title:'Duplicate',body:''}),false,'duplicate modal requests are rejected');
+ node('confirmAccept').click();assert.equal(await accepted,true);
+ const cancelledRemoval=node('remove').click();assert.equal(node('confirmDialog').open,true);
+ assert.equal(calls.api.length,0);node('confirmCancel').click();await cancelledRemoval;
+ assert.equal(calls.api.length,0,'cancelled provider removal never reaches backend');
+ context.pending=true;assert.equal(await context.askConfirm({title:'Busy',body:''}),false);context.pending=false;
+ const escape=target=>windowEvents.keydown({key:'Escape',target,defaultPrevented:false});
+ node('manualAdd').click();escape({closest:()=>node('manualAddDialog')});
+ assert.equal(calls.parent,0,'inner dialog Escape must not close floating parent');
+ node('manualAddDialog').close();escape({closest:()=>null});assert.equal(calls.parent,1);
+ node('addProvider').click();assert.equal(context.current,'');assert.equal(context.models.length,0);
+ assert.equal(context.checked.size,0);assert.equal(Object.keys(context.metadata).length,0);
+ assert.equal(node('manualAdd').disabled,true);assert.equal(node('discover').disabled,true);
+ assert.equal(calls.draft.at(-1).providerId,'');
+ runInNewContext(slice('function parseHeadersJson(','function fieldProvider(')+slice("$('save').onclick =","$('discover').onclick ="),context);
+ node('baseUrl').value='not-a-url';
+ node('apiKey').emit('keydown',{key:'Enter',isComposing:true,preventDefault(){assert.fail('IME should not save')}});
+ assert.equal(calls.api.length,0);
+ await node('save').click();assert.match(calls.messages.at(-1)[0],/https:\/\//);assert.equal(calls.api.length,0);
+ let saved=0;node('save').onclick=()=>saved++;
+ node('apiKey').emit('keydown',{key:'Enter',isComposing:false,preventDefault(){}});
+ assert.equal(saved,1,'provider form supports Enter without triggering IME saves');
+ context.current='p';context.activeTab='all';context.checked.add('manual-keep');context.models=['manual-keep'];
+ context.syncControlStates();
+ context.api=async action=>{assert.equal(action,'discover');return {models:['synth-alpha'],metadata:{}}};
+ runInNewContext(slice("$('discover').onclick =",'let manualDialogClosedAt ='),context);
+ await node('discover').click();
+ assert.deepEqual([...context.models],['manual-keep','synth-alpha'],'discovery retains checked manual cards in view');
+ assert.equal(context.checked.has('manual-keep'),true);
+ assert.equal(node('import').textContent,'导入并挂载 (1)');
 });

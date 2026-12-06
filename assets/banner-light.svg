@@ -1,0 +1,64 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 228" fill="none" role="img" aria-label="agy-model-bridge 架构概览">
+  <rect x="1" y="1" width="918" height="226" rx="16" fill="#FAFAFA" stroke="#E4E4E7" stroke-width="2"/>
+  <line x1="1" y1="184" x2="919" y2="184" stroke="#EBEBEF" stroke-width="1"/>
+
+  <!-- Left Brand & Positioning -->
+  <g transform="translate(32, 34)">
+    <rect x="0" y="0" width="44" height="44" rx="11" fill="#18181B" stroke="#27272A" stroke-width="1.5"/>
+    <path d="M18.5 27.5H15.5a5.5 5.5 0 0 1 0-11h3M25.5 16.5h3a5.5 5.5 0 0 1 0 11h-3M17 22h10" stroke="#FAFAFA" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+    <text x="58" y="21" fill="#111113" font-family="'Segoe UI Variable Display','Segoe UI','PingFang SC','Microsoft YaHei',system-ui,sans-serif" font-size="22" font-weight="700" letter-spacing="-0.4">agy-model-bridge</text>
+    <text x="58" y="40" fill="#63636E" font-family="'Segoe UI','PingFang SC','Microsoft YaHei',system-ui,sans-serif" font-size="12.5" font-weight="500">Antigravity 第三方模型原生接入与用量账本</text>
+
+    <text x="0" y="78" fill="#27272A" font-family="'Segoe UI','PingFang SC','Microsoft YaHei',system-ui,sans-serif" font-size="13" font-weight="500">直接挂载至原生底部菜单与 Orchestrator 角色列表</text>
+    <text x="0" y="100" fill="#63636E" font-family="'Segoe UI','PingFang SC','Microsoft YaHei',system-ui,sans-serif" font-size="12.5">保留宿主文件读写、终端命令与审批引擎，官方通道零干扰</text>
+  </g>
+
+  <!-- Right Architectural Schematic -->
+  <g transform="translate(432, 26)" font-family="ui-monospace,'Cascadia Mono',Consolas,'PingFang SC',monospace">
+    <!-- Upstream Protocol Stack -->
+    <rect x="0" y="4" width="148" height="34" rx="8" fill="#FFFFFF" stroke="#E4E4E7"/>
+    <text x="12" y="19" fill="#18181B" font-size="11" font-weight="600">Chat Completions</text>
+    <text x="12" y="31" fill="#71717A" font-size="9.5">/v1/chat/completions</text>
+
+    <rect x="0" y="49" width="148" height="34" rx="8" fill="#FFFFFF" stroke="#E4E4E7"/>
+    <text x="12" y="64" fill="#18181B" font-size="11" font-weight="600">Anthropic Messages</text>
+    <text x="12" y="76" fill="#71717A" font-size="9.5">/v1/messages</text>
+
+    <rect x="0" y="94" width="148" height="34" rx="8" fill="#FFFFFF" stroke="#E4E4E7"/>
+    <text x="12" y="109" fill="#18181B" font-size="11" font-weight="600">OpenAI Responses</text>
+    <text x="12" y="121" fill="#71717A" font-size="9.5">/v1/responses</text>
+
+    <!-- Connector Lines Left -> Bridge -->
+    <path d="M148 21H168V66H184M148 66H184M148 111H168V66" stroke="#C4C4CC" stroke-width="1.25"/>
+    <circle cx="168" cy="66" r="2.2" fill="#71717A"/>
+
+    <!-- Center Bridge Node -->
+    <rect x="184" y="33" width="122" height="66" rx="10" fill="#F4F4F5" stroke="#71717A" stroke-width="1.3"/>
+    <text x="245" y="55" text-anchor="middle" fill="#111113" font-size="11.5" font-weight="700">Local Bridge</text>
+    <text x="245" y="71" text-anchor="middle" fill="#3F3F46" font-size="9.8">127.0.0.1 按需分流</text>
+    <text x="245" y="85" text-anchor="middle" fill="#71717A" font-size="9.5">DPAPI 凭据隔离</text>
+
+    <!-- Connector Bridge -> Host -->
+    <line x1="306" y1="66" x2="334" y2="66" stroke="#71717A" stroke-width="1.3"/>
+    <path d="M330 62.5L335 66L330 69.5" stroke="#52525B" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/>
+
+    <!-- Right Host Node -->
+    <rect x="336" y="33" width="120" height="66" rx="10" fill="#FFFFFF" stroke="#D4D4D8"/>
+    <text x="396" y="55" text-anchor="middle" fill="#111113" font-size="11.5" font-weight="700">Antigravity</text>
+    <text x="396" y="71" text-anchor="middle" fill="#3F3F46" font-size="9.8">原生菜单 / 工具流</text>
+    <text x="396" y="85" text-anchor="middle" fill="#71717A" font-size="9.5">空闲归位官方直连</text>
+  </g>
+
+  <!-- Bottom Engineering Spec Strip -->
+  <g transform="translate(32, 209)" font-family="ui-monospace,'Cascadia Mono',Consolas,'Segoe UI','PingFang SC',sans-serif" font-size="11" fill="#63636E">
+    <text x="0" y="0">WINDOWS 10 / 11</text>
+    <text x="128" y="0" fill="#D4D4D8">/</text>
+    <text x="146" y="0">NODE.JS &gt;= 22</text>
+    <text x="256" y="0" fill="#D4D4D8">/</text>
+    <text x="274" y="0">ZERO RUNTIME DEPS</text>
+    <text x="418" y="0" fill="#D4D4D8">/</text>
+    <text x="436" y="0">90-DAY LOCAL USAGE LEDGER</text>
+    <text x="634" y="0" fill="#D4D4D8">/</text>
+    <text x="652" y="0">MIT LICENSE</text>
+  </g>
+</svg>

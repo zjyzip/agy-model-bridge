@@ -36,6 +36,8 @@
 
 `validateExtraParams()` 限制附加参数最多 24 个键，JSON 序列化字符串长度不超过 4096 个 JavaScript 字符。它拦截核心请求结构及 `authorization`、`api_key`、`apikey`、`x_api_key`、`access_token`、`project`、`user_agent`、`google_*` 等保留键；`extra_body` 内也检查鉴权保留键。额外参数不是任意请求头注入入口。
 
+服务商与模型可选的 `User-Agent` 及自定义请求头经 `validateUserAgent()` 与 `validateCustomHeaders()` 校验：仅允许可见 ASCII 字符（拦截换行与控制字符注入），最多 16 个请求头，禁止覆盖 `Authorization`、`x-api-key`、`Cookie`、`Host`、`Content-Length`、`Content-Type`、本地管理令牌及 `x-goog-*` / `x-google-*` / `x-codeium-*` / `x-antigravity-*` 前缀字段；且仅作用于第三方请求，不修改宿主官方通道请求头。
+
 ## 本地接口与前端保护
 
 ### 回环绑定与令牌

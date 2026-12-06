@@ -1,7 +1,7 @@
 {
   "name": "agy-model-bridge",
   "displayName": "第三方模型",
-  "version": "1.4.1",
+  "version": "1.4.2",
   "repository": "https://github.com/zjyzip/agy-model-bridge",
   "description": "接入 Chat Completions、Anthropic Messages 与 OpenAI Responses 模型，管理独立档位、原生角色与本地用量统计。",
   "logo": "assets/logo.svg",
