@@ -136,11 +136,12 @@ test('partial multi-window attachment rolls back earlier windows after untouched
     assert.equal(runInContext('endpoint',broken.context),official);
     assert.equal(runInContext('state.userStatus.cascadeModelConfigData.clientModelConfigs.length',healthy.context),1);
     assert.equal(runInContext('!!window.__agyNativeModelKeeper',healthy.context),false);
-    assert.equal(healthy.enumerations,2);
+    assert.equal(healthy.enumerations,1);
+    assert.equal(runInContext('mutations.length',healthy.context),0);
   });
 });
 
-test('previously attached windows are still cleaned up after a preflight contract failure',async()=>{
+test('preflight failure preserves previously attached windows and their transport',async()=>{
   const fixture=pageFixture();
   await mockCdp([fixture],async()=>{
     const options={externalIds:['agy-native-test'],executorIds:[],plannerIds:[],officialEndpoint:official};
@@ -149,7 +150,7 @@ test('previously attached windows are still cleaned up after a preflight contrac
     runInContext('loadModels=function(){}',fixture.context);
     await assert.rejects(applyNativeEndpoint(local,options),/缓存调用关系/);
     assert.equal(runInContext('endpoint',fixture.context),official);
-    assert.equal(runInContext('!!window.__agyNativeModelKeeper',fixture.context),false);
+    assert.equal(runInContext('!!window.__agyNativeModelKeeper',fixture.context),true);
     assert.equal(fixture.enumerations,3);
   });
 });

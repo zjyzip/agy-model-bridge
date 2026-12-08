@@ -23,7 +23,7 @@
 
 配置经同目录临时文件和重命名原子替换写入，Node 写入模式为 `0o600`。在 Windows 上，该模式不等于插件单独配置了严格 NTFS ACL；实际文件访问权限依赖用户目录现有 ACL，凭据密文另受 DPAPI 当前用户绑定保护。
 
-管理接口的 `publicState()` 移除保存的密文字段，仅用 `hasKey` 指示是否已有密钥。用户输入的明文 Key 用于保存，不通过状态读取接口回显。
+管理接口的 `publicState()` 移除保存的密文字段，仅用 `hasKey` 指示是否已有密钥。用户输入的明文 Key 用于保存，不通过状态读取接口回显；修改已保存服务商的源站地址时须重新输入 API Key。
 
 ### 请求头隔离
 
@@ -36,7 +36,7 @@
 
 `validateExtraParams()` 限制附加参数最多 24 个键，JSON 序列化字符串长度不超过 4096 个 JavaScript 字符。它拦截核心请求结构及 `authorization`、`api_key`、`apikey`、`x_api_key`、`access_token`、`project`、`user_agent`、`google_*` 等保留键；`extra_body` 内也检查鉴权保留键。额外参数不是任意请求头注入入口。
 
-服务商与模型可选的 `User-Agent` 及自定义请求头经 `validateUserAgent()` 与 `validateCustomHeaders()` 校验：仅允许可见 ASCII 字符（拦截换行与控制字符注入），最多 16 个请求头，禁止覆盖 `Authorization`、`x-api-key`、`Cookie`、`Host`、`Content-Length`、`Content-Type`、本地管理令牌及 `x-goog-*` / `x-google-*` / `x-codeium-*` / `x-antigravity-*` 前缀字段；且仅作用于第三方请求，不修改宿主官方通道请求头。
+服务商与模型可选的 `User-Agent` 及自定义请求头经 `validateUserAgent()` 与 `validateCustomHeaders()` 校验：仅允许可见 ASCII 字符（拦截换行与控制字符注入），最多 16 个请求头，禁止覆盖 `Authorization`、`x-api-key`、`anthropic-version`、`Cookie`、`Host`、`Content-Length`、`Content-Type`、本地管理令牌及 `x-goog-*` / `x-google-*` / `x-codeium-*` / `x-antigravity-*` 前缀字段；且仅作用于第三方请求，不修改宿主官方通道请求头。
 
 ## 本地接口与前端保护
 
@@ -48,7 +48,7 @@
 | --- | --- |
 | 管理守护服务 | 校验 `Host` 必须匹配当前回环地址与监听端口；非静态资源请求校验每次启动生成的 256-bit 随机管理令牌，支持 `X-Bridge-Token` 或 `token` 查询参数；管理 JSON 请求体上限为 256 KiB |
 | 宿主跨源调用 | 只对已挂载窗口源站集合返回 CORS 允许头，对非白名单 `OPTIONS` 预检返回拒绝；实际管理 API 仍要求令牌，CORS 本身不是身份认证 |
-| Sidecar 代理 | 宿主配置非空 `ANTIGRAVITY_SIDECAR_UI_TOKEN` 时，对非 GET 请求校验 `X-Sidecar-Token` 或 `token` 查询参数；转发前移除查询令牌，POST JSON 请求体上限为 256 KiB |
+| Sidecar 代理 | 校验 `Host` 必须匹配当前回环端口或本插件 `plugin://` 宿主标识；仅开放静态管理资源的无令牌 `GET`，其余请求均要求有效的非空 `ANTIGRAVITY_SIDECAR_UI_TOKEN`（支持 `X-Sidecar-Token` 或 `token` 查询参数，转发前移除查询令牌）；POST JSON 请求体上限为 256 KiB，上游解码响应上限为 16 MiB |
 | 原生分流代理 | 使用每次启动随机生成的 192-bit 路径前缀，拒绝错误前缀、路径中的 `..` 和非允许 API 路径；该前缀属于访问凭据，应避免泄露 |
 
 静态管理资源不要求管理令牌；能打开页面不等于能读取连接或执行变更。无 `Origin` 的本地请求不受浏览器 CORS 限制，但仍需通过管理令牌校验。令牌与随机路径不能防御可读取当前用户文件或进程状态的本地程序。
@@ -61,7 +61,7 @@
 - 成功的目录响应 `/v1internal:fetchAvailableModels` 缓冲上限为 16 MiB。
 - `gzip`、`deflate`、`br` 解压输出上限为 64 MiB。
 - 其他官方 RPC 直接流式透传，不进行整包缓冲，也不宣称具有统一的请求体体积上限。
-- Chat 非流式响应在读成字符串后、JSON 解析前检查 16 MiB 长度阈值；这不是网络读取前的内存硬上限。错误提取会过滤原始 HTML 错误页并截断展示详情，但不能保证任意供应商错误内容都不含敏感数据。
+- 第三方非流式解码响应与本地代理响应读取上限为 16 MiB（超限时主动取消读取流）。错误提取会过滤原始 HTML 错误页并截断展示详情，但不能保证任意供应商错误内容都不含敏感数据。
 
 ### 管理页面策略
 

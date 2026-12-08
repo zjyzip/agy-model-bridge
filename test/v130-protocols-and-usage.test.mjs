@@ -91,9 +91,8 @@ test('Messages streaming merges usage and replays signed multi-block state only 
  const req=structuredClone(request);req.contents.push({role:'model',parts:result.parts},{role:'model',parts:[{functionResponse:{id:'call_a',name:'bridge_probe',response:{ok:true}}}]});
  const replay=buildAnthropicPayload({request:req},model,{turnState:state});
  assert.deepEqual(replay.messages[1].content.slice(0,2),[{type:'thinking',thinking:'synthetic reasoning',signature:'sig-one'},{type:'redacted_thinking',data:'encrypted-block'}]);
- const isolated=buildAnthropicPayload({request:{...req,sessionId:'other'}},model,{turnState:state});
- assert.equal(isolated.messages[1].content.some(b=>b.type==='thinking'),false);
- const other=buildAnthropicPayload({request:req},{...model,alias:'other/profile'},{turnState:state});assert.equal(other.messages[1].content.some(b=>b.type==='thinking'),false);
+ assert.throws(()=>buildAnthropicPayload({request:{...req,sessionId:'other'}},model,{turnState:state}),/思考签名/);
+ assert.throws(()=>buildAnthropicPayload({request:req},{...model,alias:'other/profile'},{turnState:state}),/思考签名/);
 });
 
 test('Messages JSON fallback and errors terminate honestly',async()=>{
@@ -343,7 +342,7 @@ test('UI custom properties use isolated --mb- namespace and survive host preload
    const sandbox={document:{documentElement:root},window,params:{get:()=>urlTheme},
      $:id=>{if(!controls.has(id))controls.set(id,{toggleAttribute:()=>{}});return controls.get(id)}};
    runInNewContext('let manualTheme=null,usageData=null;'+themeSource,sandbox);
-   return {root,controls,message:data=>events.message({data})};
+   return {root,controls,message:data=>events.message({data,source:window.parent})};
  };
  const pane=fixture({host:{'--background':'#fafafa'}});
  assert.equal(pane.root.dataset.theme,'light');assert.equal(pane.root.style.colorScheme,'light');

@@ -11,7 +11,7 @@
 
 ## 运行时能力契约
 
-[sidebar.mjs](../lib/sidebar.mjs) 在同一 CDP 连接内枚举顶层词法绑定并执行脚本。[native-renderer.mjs](../lib/native-renderer.mjs) 合并词法名称与 `window` 普通数据属性，以覆盖 `const`、`let`、`var` 和函数声明；扫描全局属性时跳过访问器，不主动触发这些 getter。
+[sidebar.mjs](../lib/sidebar.mjs) 在同一 CDP 连接内枚举顶层词法绑定并执行脚本。若顶层词法列表为空，[native-cdp.mjs](../lib/native-cdp.mjs) 从实际 React provider 的只读函数闭包枚举候选，并通过 Redux root reducer 表定位被打包器 tree-shake 的 slice reducer；随后 [native-renderer.mjs](../lib/native-renderer.mjs) 仍对服务、slice、action、缓存及角色 provider 做语义验证。扫描全局属性时跳过访问器，不主动触发这些 getter。
 
 | 能力 | 识别依据 | 缺失或歧义时的行为 |
 | --- | --- | --- |
@@ -78,7 +78,7 @@
 | `modelCache` | 模型缓存绑定名称 |
 | `modelLoader` | 模型加载函数名称 |
 | `modelCacheAccessor` | 缓存访问函数名称，内联时可与 `modelLoader` 相同 |
-| `lexicalBindings` | CDP 返回的顶层词法名称数量 |
+| `lexicalBindings` | CDP 返回的顶层词法名称数量；为 0 时可从 provider 闭包只读发现，摘要同时包含 `bindingSource: closure` |
 
 摘要记录最近一次成功挂载的定位结果，不应据此假定每次巡检都已刷新。首次挂载失败时可能没有 `pages` 摘要，应优先查看 `native.error`；特定角色授权还要求对应 provider 可用。
 
@@ -95,11 +95,11 @@
 | 验证方式 | 覆盖与影响 |
 | --- | --- |
 | `npm test` 或 `node --test test/*.test.mjs` | 使用隔离目录、合成响应与本机测试服务，不调用真实上游，不产生模型费用 |
-| `node test/live-official-audit.mjs` | 读取官方状态，执行暂停、挂载、重复挂载、再次暂停，最后恢复原开关；比较账号、权限、额度余额与上限、实验及角色状态，不发起模型生成 |
-| `node test/live-native-smoke.mjs` | 使用已保存的第三方模型验证真实生成与宿主工具流程，可能产生渠道费用 |
+| `node test/live-official-audit.mjs --live-readonly` | 读取官方状态，执行暂停、挂载、重复挂载、再次暂停，最后恢复原开关；比较账号、权限、额度余额与上限、实验及角色状态，不发起模型生成；若检测到额度余额或上限不一致将直接报错退出 |
+| `node test/live-native-smoke.mjs --live-paid` | 使用已保存的第三方模型验证真实生成与宿主工具流程，可能产生渠道费用 |
 
 实机审计会改变运行中的挂载状态，应在没有活跃生成或待审批工具轮次时执行。动态额度重置时间与倒计时描述需要与余额、上限分别判断。
 
-当前已确认的实机基线是 **Windows Antigravity 2.37.0 与 2.38.0**，不将已测版本的验证扩大为所有未来版本或所有上游模型已通过。离线合成回归不能替代真实模型生成与工具往返。
+当前已确认的实机无生成审计基线为 **Windows Antigravity 2.37.0、2.38.0 与 2.39.0**，涵盖顶层词法与闭包两种定位路径、目录挂载与卸载、空闲时自动归位官方端点、守护进程失联后的渲染层自愈、Sidecar 重启后自动重挂，以及保留最新 `quotaInfo` 下的额度余额与上限一致性。不将已测版本的只读审计扩大为所有未来宿主版本或所有第三方上游模型的生成与工具往返保证；离线合成回归亦不能替代真实上游验证。
 
 若未来客户端将绑定隐藏到模块闭包、改写缓存结构、替换 React provider 层次或变更 RPC / slice 契约，需要依据实际结构适配；语义定位不保证任意内部重构都能自动兼容。

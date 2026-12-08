@@ -20,7 +20,7 @@ function byteStream(text, size = 1) {
     else {controller.enqueue(bytes.slice(offset, offset + size)); offset += size;}
   }});
 }
-const transient = () => new TypeError('fetch failed', {cause: {code: 'ECONNRESET', message: 'synthetic reset'}});
+const transient = () => new TypeError('fetch failed', {cause: {code: 'ECONNREFUSED', message: 'synthetic refused connection'}});
 
 test('ESM SSE preserves UTF-8 bytes, split CRLF boundaries, multiline data and comments', async () => {
   const input = '\uFEFF: heartbeat\r\n\r\ndata: {"text":"汉字🚀"}\r\n\r\n' +
@@ -79,7 +79,7 @@ test('ESM transport retries only connection failures before a response', async (
   assert.equal(result, response); assert.equal(calls, 4);
   calls = 0;
   await assert.rejects(postStream('https://synthetic.example', {}, {delay: 0, fetch: async () => {calls++; throw transient();}}), error => {
-    assert.match(error.message, /ECONNRESET/); assert.equal(error.cause.cause.code, 'ECONNRESET'); return true;
+    assert.match(error.message, /ECONNREFUSED/); assert.equal(error.cause.cause.code, 'ECONNREFUSED'); return true;
   });
   assert.equal(calls, 4);
   for (const status of [429, 500]) {
@@ -173,7 +173,7 @@ test('ESM history repairs cancellation, preserves multimodal parts and does not 
   assert.throws(() => messagesFor({contents: [{role: 'user', parts: [{fileData: {mimeType: 'image/png', fileUri: 'ftp://invalid/image'}}]}]}), /附件/);
 });
 
-test('ESM signature vault loads historical keys and enforces strict call IDs', () => {
+test('ESM signature vault loads historical keys and enforces strict call IDs', async () => {
   const file = join(temp, 'historical.json');
   writeFileSync(file, JSON.stringify([['id:old', 'old-signature'], ['bad'], ['id:non-string', 42]]));
   const vault = new SignatureStore(file);
@@ -186,6 +186,7 @@ test('ESM signature vault loads historical keys and enforces strict call IDs', (
   assert.equal(history[0].parts[2].thoughtSignature, undefined);
   const parts = [{functionCall: {id: 'new', name: 'read', args: {file: 'a'}}, thoughtSignature: 'new-signature'}];
   vault.conceal(parts); assert.equal(parts[0].thoughtSignature, PLACEHOLDER_SIGNATURE);
+  await vault.flush();
   const reloaded = new SignatureStore(file);
   const second = [{parts: [parts[0], {functionCall: {id: 'other', name: 'read', args: {file: 'a'}}, thoughtSignature: PLACEHOLDER_SIGNATURE},
     {functionCall: {name: 'read', args: {file: 'a'}}, thoughtSignature: PLACEHOLDER_SIGNATURE}]}];
@@ -195,14 +196,15 @@ test('ESM signature vault loads historical keys and enforces strict call IDs', (
   assert.equal(second[0].parts[2].thoughtSignature, 'new-signature');
 });
 
-test('ESM signature vault heals corrupt caches, bounds entries and writes atomically', () => {
+test('ESM signature vault heals corrupt caches, bounds entries and writes atomically', async () => {
   const bad = join(temp, 'bad.json'); writeFileSync(bad, '{corrupt');
   const healed = new SignatureStore(bad);
   healed.conceal([{functionCall: {id: 'heal', name: 'read'}, thoughtSignature: 'healed'}]);
+  await healed.flush();
   assert.ok(JSON.parse(readFileSync(bad, 'utf8')).some(([key, value]) => key === 'id:heal' && value === 'healed'));
   const path = join(temp, 'nested', 'signatures.json'), vault = new SignatureStore(path);
   for (let i = 0; i < 5010; i++) vault.entries.set('id:' + i, 'signature-' + i);
-  vault.save();
+  await vault.save();
   const saved = JSON.parse(readFileSync(path, 'utf8'));
   assert.equal(saved.length, 5000); assert.equal(vault.entries.has('id:0'), false);
   assert.deepEqual(readdirSync(join(temp, 'nested')), ['signatures.json']);

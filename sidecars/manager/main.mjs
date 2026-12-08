@@ -1,12 +1,13 @@
 import {createServer} from 'node:http';
-import {readFileSync,mkdirSync,existsSync,unlinkSync,openSync,closeSync} from 'node:fs';
+import {readFileSync,mkdirSync,existsSync,unlinkSync,statSync} from 'node:fs';
 import {join} from 'node:path';
 import {randomBytes} from 'node:crypto';
+import {setTimeout as wait} from 'node:timers/promises';
 import {root,publicState,saveProvider,removeProvider,selectModels,atomicJson,load,readJson} from '../../lib/store.mjs';
 import {discover,testModel,testStream} from '../../lib/provider.mjs';
 import {bodyJson,json} from '../../lib/gateway.mjs';
 import {BRIDGE_VERSION,pluginDir,runtimePath,ensureRuntime,compareVersions,desiredBridgeVersion} from '../../lib/runtime.mjs';
-import {mountSidebar} from '../../lib/sidebar.mjs';
+import {mountSidebar,targets,cdpEval} from '../../lib/sidebar.mjs';
 import {startNativeProxy} from '../../lib/native-proxy.mjs';
 import {
   applyNativeEndpoint,
@@ -17,8 +18,10 @@ import {
   resolveRoleModelIds,
 } from '../../lib/native-host.mjs';
 import {NativeSessions} from '../../lib/native-sessions.mjs';
-import {idFor} from '../../lib/native-protocol.mjs';
+import {idFor,flushNativeSignatures,signaturePersistenceWarning} from '../../lib/native-protocol.mjs';
 import {UsageLedger} from '../../lib/usage-stats.mjs';
+import {isLoopbackAuthority,tokenMatches,readResponseText} from '../../lib/local-http.mjs';
+import {acquireProcessLock} from '../../lib/process-lock.mjs';
 
 const CSP = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'";
 const sidecarPort = Number(process.env.ANTIGRAVITY_SIDECAR_WEB_PORT || 0);
@@ -27,10 +30,12 @@ const sidecarToken = process.env.ANTIGRAVITY_SIDECAR_UI_TOKEN || '';
 export function createSidecarProxyServer({token = sidecarToken, getRuntime = ensureRuntime} = {}) {
   return createServer(async (req, res) => {
     try {
+      if(!isLoopbackAuthority(req.headers.host, res.socket?.localPort,{pluginHost:true}))return json(res,403,{error:'Invalid host'});
       const u = new URL(req.url || '/', 'http://127.0.0.1');
       const supplied = req.headers['x-sidecar-token'] || u.searchParams.get('token');
-      const authorized = u.pathname === '/preload.js' || !token || supplied === token;
-      if (req.method !== 'GET' && !authorized) {
+      const isStatic=req.method==='GET'&&['/','/app.js','/preload.js'].includes(u.pathname);
+      const authorized = tokenMatches(supplied,token);
+      if (!isStatic && !authorized) {
         return json(res, 401, {error: 'Unauthorized'});
       }
       const runtime = await getRuntime();
@@ -42,13 +47,14 @@ export function createSidecarProxyServer({token = sidecarToken, getRuntime = ens
         body,
         signal: AbortSignal.timeout(90000),
       });
+      const content=await readResponseText(upstream,16*1024*1024);
       res.writeHead(upstream.status, {
         'Content-Type': upstream.headers.get('content-type') || 'text/plain',
         'Cache-Control': 'no-store',
         'Referrer-Policy': 'no-referrer',
         'X-Content-Type-Options': 'nosniff',
       });
-      res.end(Buffer.from(await upstream.arrayBuffer()));
+      res.end(content);
     } catch {
       json(res, 502, {error: '本地模型管理服务不可用'});
     }
@@ -64,11 +70,13 @@ const isMainModule = (() => {
 if (isMainModule) {
   if (sidecarPort > 0 && !process.argv.includes('--daemon')) {
     const app = createSidecarProxyServer();
+    let supervising=false;
     const supervise = async () => {
-      await ensureRuntime();
+      if(supervising)return;supervising=true;
+      try{await ensureRuntime();
       if (compareVersions(desiredBridgeVersion(), BRIDGE_VERSION) > 0) {
         process.exit(0);
-      }
+      }}finally{supervising=false;}
     };
     app.listen(sidecarPort, '127.0.0.1', () => {
       // Eagerly start and supervise the local daemon on Antigravity startup so the
@@ -83,29 +91,13 @@ if (isMainModule) {
   } else {
     mkdirSync(root, {recursive: true});
     const lock = join(root, 'daemon.lock');
-    try {
-      const fd = openSync(lock, 'wx');
-      closeSync(fd);
-    } catch {
-      const old = readJson(runtimePath, null);
-      if (old) {
-        try {
-          const response = await fetch(`http://127.0.0.1:${old.port}/health`, {
-            headers: {'X-Bridge-Token': old.token},
-            signal: AbortSignal.timeout(1200),
-          });
-          if (response.ok) {
-            const d = await response.json();
-            if (d.version === BRIDGE_VERSION) process.exit(0);
-          }
-        } catch {}
-      }
-      try {
-        unlinkSync(lock);
-      } catch {}
-      const fd = openSync(lock, 'wx');
-      closeSync(fd);
+    if(existsSync(lock)&&Date.now()-statSync(lock).mtimeMs>30000&&readFileSync(lock,'utf8')===''){
+      const old=readJson(runtimePath,null);let alive=false;
+      if(Number.isInteger(old?.pid)){try{process.kill(old.pid,0);alive=true;}catch{}}
+      if(alive)process.exit(0);
+      unlinkSync(lock);
     }
+    const releaseLock=acquireProcessLock(lock);if(!releaseLock)process.exit(0);
 
     const token = randomBytes(32).toString('hex');
     const records = [];
@@ -115,6 +107,9 @@ if (isMainModule) {
     let nativeState = {enabled: false, attached: false, modelCount: 0, error: '', pages: []};
     let sidebar = {mounted: 0};
     let busy = false;
+    const transportLeases=new Map();
+    let sharedEndpoint=resolveOfficialEndpoint();
+    const activeLeases=()=>{for(const [key,deadline] of transportLeases)if(deadline<Date.now())transportLeases.delete(key);return transportLeases.size;};
     let managerUrl = '';
     let nextAutoRetryAt = 0, autoRetryDelayMs = 0;
     const resetAutoRetry = () => { nextAutoRetryAt = 0; autoRetryDelayMs = 0; };
@@ -136,9 +131,18 @@ if (isMainModule) {
       if (records.length > 50) records.shift();
     };
     const proxy = await startNativeProxy({sessions, onRecord: record, upstream: officialEndpoint});
+    const warnings=()=>[...sessions.warnings,usageLedger.warning,sessions.persistenceError,usageLedger.persistenceError,signaturePersistenceWarning()].filter(Boolean);
+    const renderersIdle=async()=>{
+      try{
+        const pages=await targets();if(!pages.length)return false;
+        const states=await Promise.all(pages.map(page=>cdpEval(page,`Boolean(window.__agyNativeModelHooks?.hasRunningExternalCascade?.())`)));
+        return states.every(active=>active===false);
+      }catch{return false;}
+    };
 
     async function apply() {
       if (busy) throw new Error('正在刷新原生模型，请稍候');
+      if(activeLeases()||proxy.activeExternalStreams()>0)throw new Error('第三方请求仍活动，请结束后同步目录');
       const selected = load().selected;
       if (!selected.length) return detach();
       busy = true;
@@ -154,6 +158,7 @@ if (isMainModule) {
           allowPark,
         });
         endpointApplied = true;
+        sharedEndpoint=result.pages.every(p=>p.parkedOfficial)?officialEndpoint:proxy.url;
         for (const p of result.pages) {
           if (p.imported.length !== selected.length) throw new Error('原生目录返回的模型数与配置不符，请检查客户端版本');
           corsOrigins.add(p.origin);
@@ -197,10 +202,12 @@ if (isMainModule) {
 
     async function detach() {
       if (busy) throw new Error('模型连接正在更新');
+      if(activeLeases()||proxy.activeExternalStreams()>0)throw new Error('第三方请求仍活动，暂未暂停');
       busy = true;
       try {
         await removeNativeEndpoint({officialEndpoint});
         nativeState = {enabled: false, attached: false, parkedOfficial: true, officialEndpoint, modelCount: 0, error: '', pages: []};
+        sharedEndpoint=officialEndpoint;
         atomicJson(join(root, 'native-settings.json'), {enabled: false});
         resetAutoRetry();
         return nativeState;
@@ -226,6 +233,7 @@ if (isMainModule) {
       sidebar,
       modelCount: load().selected.length,
       requests: records.filter(r => r.destination === 'third-party'),
+      warnings:warnings(),
       ...totals,
     });
 
@@ -235,12 +243,13 @@ if (isMainModule) {
         res.setHeader('Access-Control-Allow-Origin', origin);
         res.setHeader('Vary', 'Origin');
         res.setHeader('Access-Control-Allow-Headers', 'Content-Type, X-Bridge-Token');
-        res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
+        res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
       }
       if (req.method === 'OPTIONS') {
         res.writeHead(origin && corsOrigins.has(origin) ? 204 : 403);
         return res.end();
       }
+      try{
       const u = new URL(req.url, 'http://localhost');
       if (req.headers.host !== `127.0.0.1:${server.address().port}`) {
         return json(res, 403, {error: 'Invalid host'});
@@ -291,9 +300,20 @@ if (isMainModule) {
           case 'native-pin':
             out = sessions.pin(data);
             break;
+          case 'native-transport-begin': {
+            const deadline=Date.now()+2500;
+            while(!busy&&activeLeases()&&Date.now()<deadline)await wait(25);
+            if(busy||activeLeases())return json(res,409,{error:'模型通道正在更新，请稍后发送'});
+            const lease=randomBytes(16).toString('hex');transportLeases.set(lease,Date.now()+30000);out={lease,activeEndpoint:sharedEndpoint};break;
+          }
+          case 'native-transport-renew':
+            if(transportLeases.has(data.lease))transportLeases.set(data.lease,Date.now()+30000);out={renewed:transportLeases.has(data.lease)};break;
+          case 'native-transport-end':
+            if(transportLeases.has(data.lease)&&[officialEndpoint,proxy.url].includes(data.activeEndpoint))sharedEndpoint=data.activeEndpoint;
+            transportLeases.delete(data.lease);out={released:true};break;
           case 'native-can-park':
             out = {
-              canPark: proxy.activeExternalStreams() === 0 && Date.now() - proxy.lastExternalAt() > 1500,
+              canPark: !busy&&activeLeases()<=1&&proxy.activeExternalStreams() === 0 && Date.now() - proxy.lastExternalAt() > 1500 && await renderersIdle(),
               activeExternalStreams: proxy.activeExternalStreams(),
             };
             break;
@@ -339,8 +359,9 @@ if (isMainModule) {
         }
         json(res, 200, out);
       } catch (e) {
-        json(res, 400, {error: e.message});
+        json(res, /正在刷新|仍活动|正在更新/.test(e.message)?409:400, {error: e.message});
       }
+      }catch{json(res,500,{error:'本地管理请求失败'});}
     });
 
     await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
@@ -359,7 +380,7 @@ if (isMainModule) {
       attaching = true;
       let mountedSidebar = {mounted: 0};
       try {
-        mountedSidebar = await mountSidebar(managerUrl + '/?token=' + token);
+        mountedSidebar = await mountSidebar(managerUrl + '/#token=' + token);
         sidebar = mountedSidebar;
         if (preferences().enabled && !busy) {
           const selected = load().selected;
@@ -419,12 +440,10 @@ if (isMainModule) {
         } catch {}
       }
       await proxy.close();
-      usageLedger.flushSync();
+      usageLedger.flushSync();await flushNativeSignatures();
       server.closeAllConnections();
       server.close();
-      try {
-        unlinkSync(lock);
-      } catch {}
+      releaseLock();
       process.exit(0);
     }
     process.on('SIGTERM', stop);

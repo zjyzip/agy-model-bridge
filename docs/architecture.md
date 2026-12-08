@@ -8,7 +8,7 @@ Sidecar 提供管理界面代理并巡检后台版本。守护服务持有独立
 
 ## 原生运行时定位
 
-`sidebar.mjs` 在同一 CDP 连接中枚举顶层词法绑定并执行注入脚本。`native-renderer.mjs` 同时检查词法绑定和 window 的普通数据属性：slice 常为 `const`，全局 provider 和辅助函数也可能是 `var` 或函数声明，不能只枚举其中一种。
+`sidebar.mjs` 与 `native-cdp.mjs` 在同一 CDP 连接中枚举顶层词法绑定（词法列表为空时从实际 React provider 闭包只读发现候选）并执行注入脚本。`native-renderer.mjs` 同时检查所供绑定和 window 的普通数据属性：slice 常为 `const` 或闭包局部变量，全局 provider 和辅助函数也可能是 `var` 或函数声明，不能只枚举其中一种。
 
 原生服务、Redux store 和偏好 provider 从 React provider 的能力定位。账号更新器要求唯一的 `userStatus` slice、reducer 及 `userStatus/setUserStatus` action；不向真实 store 提交试探动作。模型缓存按“包含模型读取与缓存时效逻辑的函数 → 同参缓存访问函数 → WeakMap”的关系定位，兼容空缓存，不执行找到的函数，也不删除仅因条目形状相似而匹配的其他缓存。Orchestrator provider 根据状态读写能力和明确的角色条目定位。
 
@@ -29,14 +29,14 @@ Sidecar 提供管理界面代理并巡检后台版本。守护服务持有独立
 公共协议辅助层使用原生 ES 模块，供三条协议共享：
 
 - `schema-adapter.mjs`：区分 Schema 结构与字面 JSON 值，规范化工具声明、消息历史、附件及调用结果配对；处理孤立结果与取消后的工具回传。
-- `sse-transport.mjs`：按行累积 SSE 字段，兼容跨数据包 UTF-8 和 CRLF 分界；消费退出时释放读取器，仅对收到响应前的暂时连接错误进行有限重试，取消信号可中断重试等待。
+- `sse-transport.mjs` 与 `provider-fetch.mjs`：遵循调用方截止时间并拒绝上游重定向；按行累积 SSE 字段，兼容跨数据包 UTF-8 和 CRLF 分界，消费退出时释放读取器；仅对收到响应前明确的连接拒绝（`ECONNREFUSED`）进行有限重试，超时、TLS、DNS 与已建立连接中断不自动重放，取消信号可中断重试等待。
 - `signature-vault.mjs`：暂存第三方工具调用的真实思考签名，回传宿主时替换为占位标记，后续轮次向上游重放时还原（带调用 ID 的记录严格按 ID 匹配）。
 
 ## 状态与模型身份
 
 每个模型档位具有稳定的唯一 alias，原生模型 ID 由 alias 派生；修改显示名称或调整列表顺序不会改变 alias 及已有会话关联。原生菜单显示名称发生重名冲突时自动附加渠道域名，仍重名时增加序号。
 
-`native-model-state.mjs` 只更新模型相关目录与显式 Orchestrator 角色。官方状态对象与无关字段保持原有引用；外部目录顺序按保存数组同步。
+`native-model-state.mjs` 只更新模型相关目录与显式 Orchestrator 角色。官方账号对象和无关字段保持原有引用；合并模型目录时保留已存在官方模型的最新 `quotaInfo` 引用，避免较早的目录响应覆盖并发到达的官方余额刷新。外部目录顺序按保存数组同步。
 
 `ProtocolTurnStateStore` 使用会话 ID、档位 alias、协议和调用 ID 形成隔离键。最多保留 512 个续接项，读取与保存均克隆对象；无有效作用域时不保存。状态仅存在内存，重启或淘汰后不可恢复，不属于持久化会话保证。
 

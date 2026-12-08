@@ -48,7 +48,7 @@
 
 - **Windows 10 / 11**（凭据加密依赖 Windows DPAPI，暂不支持 macOS / Linux）。
 - **Node.js >= 22** 并加入 `PATH`；纯内置标准库实现，无需执行 `npm install`。
-- **Antigravity**（已实机验证 `2.37.0` 与 `2.38.0`，兼容机制见[宿主兼容指南](docs/native-compatibility.md)）。
+- **Antigravity**（已实机验证 `2.37.0`、`2.38.0` 与 `2.39.0`；版本范围与边界见[宿主兼容指南](docs/native-compatibility.md)）。
 
 ### 安装
 
@@ -128,8 +128,11 @@ agy-model-bridge/
 ├── lib/
 │   ├── store.mjs                  # 连接、档位、请求头校验与 DPAPI 凭据
 │   ├── runtime.mjs                # 守护进程健康检查和版本协调
+│   ├── process-lock.mjs           # 原子 PID/nonce 进程锁与损坏辅助文件隔离
+│   ├── local-http.mjs             # 回环 Host 校验、令牌比对与有界响应读取
 │   ├── installer.mjs              # 安装目录校验、安全停止与卸载
 │   ├── provider.mjs               # 模型发现、能力元数据与合成探针
+│   ├── provider-fetch.mjs         # 无重定向流式传输与调用方超时控制
 │   ├── schema-adapter.mjs         # Schema 规范化、附件与工具历史转换
 │   ├── sse-transport.mjs          # SSE 切帧、连接重试与错误提取
 │   ├── signature-vault.mjs        # 工具调用思考签名的暂存与重放
@@ -143,6 +146,7 @@ agy-model-bridge/
 │   ├── native-proxy.mjs           # 原生通道请求转发与第三方分流
 │   ├── native-sessions.mjs        # 会话和混合执行路由映射
 │   ├── native-host.mjs            # 宿主目录挂载与状态检查
+│   ├── native-cdp.mjs             # CDP 传输与只读闭包作用域定位
 │   ├── native-renderer.mjs        # 运行时 slice、缓存和角色 provider 定位
 │   ├── native-model-refresh.mjs   # 独立预检、临时切换端点与归位
 │   ├── native-model-state.mjs     # 模型目录、顺序与角色同步
@@ -173,7 +177,7 @@ node manage.mjs detach
 node --test test/*.test.mjs
 ```
 
-自动化测试在隔离临时目录内使用合成响应运行，不调用真实付费上游。`node test/live-official-audit.mjs` 用于实机无生成对照审计并自动恢复原启用状态；`node test/live-native-smoke.mjs` 会调用已保存第三方模型验证原生工具往返（可能产生渠道费用）。详细机制见 [docs/architecture.md](docs/architecture.md)、[docs/native-compatibility.md](docs/native-compatibility.md) 与 [SECURITY.md](SECURITY.md)。
+自动化测试在隔离临时目录内使用合成响应运行，不调用真实付费上游。`node test/live-official-audit.mjs --live-readonly` 用于实机无生成对照审计并自动恢复原启用状态；`node test/live-native-smoke.mjs --live-paid` 会调用已保存第三方模型验证原生工具往返（可能产生渠道费用）。详细机制见 [docs/architecture.md](docs/architecture.md)、[docs/native-compatibility.md](docs/native-compatibility.md) 与 [SECURITY.md](SECURITY.md)。
 
 ## 开源协议
 

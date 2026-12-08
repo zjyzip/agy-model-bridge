@@ -1,3 +1,5 @@
+import {requireLiveOptIn} from './require-live-opt-in.mjs';
+requireLiveOptIn('--live-readonly');
 // Explicit live audit: catalogue/account reads and reversible endpoint/UI refresh.
 // Never starts a conversation, generates model output, writes entitlements or buys credits.
 import assert from 'node:assert/strict';

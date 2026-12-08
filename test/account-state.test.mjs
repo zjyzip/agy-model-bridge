@@ -15,6 +15,15 @@ test('model refresh preserves account, subscription, entitlements, credits and i
  assert.equal(next.cascadeModelConfigData.clientModelConfigs.length,2);
  assert.equal(current.cascadeModelConfigData.clientModelConfigs.length,1);
 });
+test('model refresh preserves latest official quotaInfo while importing directory metadata',()=>{
+ const quotaInfo={remainingFraction:0.42,resetTime:{seconds:1900000000n}};
+ const current={cascadeModelConfigData:{clientModelConfigs:[{modelId:'official-a',label:'Old label',quotaInfo},{modelId:'official-b',quotaInfo:{remainingFraction:0.8}}]}};
+ const next=mergeNativeModelState(current,{clientModelConfigs:[{modelId:'official-a',label:'Fresh label',quotaInfo:{remainingFraction:0.9}},{modelId:'official-b',label:'Fresh B'},{modelId:'agy-native-test',label:'Third party'}]});
+ assert.equal(next.cascadeModelConfigData.clientModelConfigs[0].label,'Fresh label');
+ assert.equal(next.cascadeModelConfigData.clientModelConfigs[0].quotaInfo,quotaInfo);
+ assert.deepEqual(next.cascadeModelConfigData.clientModelConfigs[1].quotaInfo,{remainingFraction:0.8});
+ assert.equal(next.cascadeModelConfigData.clientModelConfigs[2].quotaInfo,undefined);
+});
 test('model refresh does not invent or remove an official upgrade link',()=>{
  for(const tier of [undefined,{id:'official',upgradeSubscriptionUri:'https://official.example/upgrade'},{id:'official'}]){
   const current={userTier:tier,pro:false,cascadeModelConfigData:{clientModelConfigs:[]}};

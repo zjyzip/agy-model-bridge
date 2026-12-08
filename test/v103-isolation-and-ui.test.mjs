@@ -260,6 +260,9 @@ test('installNativeRequestHooks v6 handles Coordinator/side-question inherited t
 
   const host = {
     fetch: async (url, req) => {
+      if(url.endsWith('/health'))return new Response('{}');
+      if(url.endsWith('/api/native-transport-begin'))return new Response('{"lease":"synthetic"}');
+      if(url.endsWith('/api/native-transport-end'))return new Response('{}');
       if (url.endsWith('/api/native-can-park')) {
         events.push('checkCanPark');
         if (canParkGate) await canParkGate;
@@ -291,7 +294,7 @@ test('installNativeRequestHooks v6 handles Coordinator/side-question inherited t
     store: {getState: () => reduxState},
   });
 
-  assert.equal(host.__agyNativeModelHooks.version, 9);
+  assert.equal(host.__agyNativeModelHooks.version, 10);
   assert.equal(host.__agyNativeModelHooks.activeEndpoint, officialUrl);
 
   // 1. Official turn (and official Coordinator turn omitting planModel) makes ZERO setCloudCodeURL calls:
@@ -342,14 +345,16 @@ test('installNativeRequestHooks v6 handles Coordinator/side-question inherited t
     `send:${sideCid}`,
   ]);
 
-  // 6. Negative control: fail-closed when /api/native-can-park returns HTTP 502:
+  // 6. A lost manager restores official transport when all external work is idle:
   host.__agyNativeModelHooks.lastExternalSendAt = Date.now() - 10000;
   canParkStatus = 502;
   events.length = 0;
-  assert.equal(await host.__agyNativeModelHooks.parkIfIdle(), false);
-  assert.deepEqual(events, ['checkCanPark']);
-  assert.equal(host.__agyNativeModelHooks.activeEndpoint, nativeUrl);
+  assert.equal(await host.__agyNativeModelHooks.parkIfIdle(), true);
+  assert.deepEqual(events, ['checkCanPark',`url:${officialUrl}`]);
+  assert.equal(host.__agyNativeModelHooks.activeEndpoint, officialUrl);
   canParkStatus = 200;
+  await client.sendUserCascadeMessage({cascadeId:extCid,items:[]});
+  host.__agyNativeModelHooks.lastExternalSendAt=Date.now()-10000;
 
   // 7. Negative control: TOCTOU race — external send arrives while parkIfIdle is awaiting /api/native-can-park:
   let releaseCanPark;
@@ -362,8 +367,8 @@ test('installNativeRequestHooks v6 handles Coordinator/side-question inherited t
   const sendPromise = client.sendUserCascadeMessage({cascadeId: extCid, items: []});
   releaseCanPark();
   const [parkedDuringSend] = await Promise.all([parkPromise, sendPromise]);
-  assert.equal(parkedDuringSend, false);
-  assert.equal(events.includes(`url:${officialUrl}`), false);
+  assert.equal(parkedDuringSend, true);
+  assert.ok(events.indexOf(`url:${officialUrl}`)<events.indexOf(`url:${nativeUrl}`));
   assert.equal(host.__agyNativeModelHooks.activeEndpoint, nativeUrl);
   canParkGate = null;
 
@@ -494,8 +499,8 @@ test('startNativeProxy supports /v1main endpoints, streams non-generate official
 });
 
 test('UI bundle syntax, DOM ID bindings, formatTokens decimal/binary precision, and sidebar v6 floating window script are valid', () => {
-  assert.equal(BRIDGE_VERSION, '1.4.2');
-  assert.equal(desiredBridgeVersion(), '1.4.2');
+  assert.equal(BRIDGE_VERSION, '1.4.3');
+  assert.equal(desiredBridgeVersion(), '1.4.3');
   assert.equal(compareVersions('1.4.0', '1.3.2'), 1);
   assert.equal(compareVersions('1.4.0', '1.4.0'), 0);
   assert.equal(compareVersions('1.0.2', '1.0.10'), -1);

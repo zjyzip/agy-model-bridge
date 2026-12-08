@@ -1,3 +1,5 @@
+import {requireLiveOptIn} from './require-live-opt-in.mjs';
+requireLiveOptIn('--live-paid');
 // Explicitly invoked live check. Uses the saved supplier Key and may consume credits.
 // Creates/deletes a synthetic native conversation and a temporary file; never sends a real workspace.
 import {mkdtempSync,writeFileSync,rmSync} from 'node:fs';import {join} from 'node:path';import {tmpdir} from 'node:os';import {pathToFileURL} from 'node:url';import {randomBytes} from 'node:crypto';

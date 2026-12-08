@@ -205,7 +205,7 @@ test('prepareUpstreamRequest respects completion-only, legacy-only, both and omi
   assert.deepEqual(native.stream_options, {include_usage: true});
 });
 
-test('generateNative retries transient pre-response socket reset and surfaces detailed HTTP errors', async () => {
+test('generateNative retries refused connections and surfaces detailed HTTP errors', async () => {
   const model = {alias: 'p/m', providerId: 'p', model: 'm', maxInputTokens: 128000, maxOutputTokens: 8192, maxTokensMode: 'completion'};
   let attempts = 0;
   const app = createServer(async (req, res) => {
@@ -222,7 +222,7 @@ test('generateNative retries transient pre-response socket reset and surfaces de
             attempts++;
             if (attempts < 3) {
               const err = new TypeError('fetch failed');
-              err.cause = {code: 'ECONNRESET', message: 'socket hang up'};
+              err.cause = {code: 'ECONNREFUSED', message: 'connection refused'};
               throw err;
             }
             return new Response(
@@ -366,6 +366,9 @@ test('request hooks preserve externalSessions across reinstalls and handle objec
   };
   const host = {
     fetch: async (_url, req) => {
+      if(_url.endsWith('/health'))return new Response('{}');
+      if(_url.endsWith('/api/native-transport-begin'))return new Response('{"lease":"synthetic"}');
+      if(_url.endsWith('/api/native-transport-end'))return new Response('{}');
       const b = JSON.parse(req.body);
       pins.push(b);
       const isExt = b.modelEnum === 2201;

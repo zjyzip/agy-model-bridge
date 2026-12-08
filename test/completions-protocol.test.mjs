@@ -572,13 +572,13 @@ test('generateNative handles parallel tool_calls quirks, delta.reasoning, duplic
     // 3. Negative control: HTTP 200 JSON {success: false, msg: "..."} fails closed with 400 and exact msg:
     mode = 'json-200-error';
     const res3 = await fetch(`http://127.0.0.1:${port}/`);
-    assert.equal(res3.status, 400);
+    assert.equal(res3.status, 502);
     assert.match((await res3.json()).error.message, /分组可用渠道已耗尽/);
 
     // 4. Negative control: truncated JSON at SSE EOF fails instead of silently succeeding:
     mode = 'truncated-sse';
     const res4 = await fetch(`http://127.0.0.1:${port}/`);
-    assert.equal(res4.status, 400);
+    assert.equal(res4.status, 502);
     assert.match((await res4.json()).error.message, /incomplete event/);
   } finally {
     await close(server);
@@ -709,6 +709,7 @@ test('SignatureStore prevents cross-session/cross-model thought_signature leakag
   writeFileSync(join(tempRoot, 'corrupt-signatures.json'), '{not-valid-json', 'utf8');
   const healed = new SignatureStore(join(tempRoot, 'corrupt-signatures.json'));
   healed.conceal([{functionCall: {id: 'heal_1', name: 'ping', args: {}}, thoughtSignature: 'sig-healed'}]);
+  await healed.flush();
   assert.match(readFileSync(join(tempRoot, 'corrupt-signatures.json'), 'utf8'), /sig-healed/);
 
   const store = new SignatureStore(sigPath);
@@ -726,6 +727,7 @@ test('SignatureStore prevents cross-session/cross-model thought_signature leakag
     ),
   );
 
+  await store.flush();
   // Exact id restores its own signature, while a DIFFERENT id with identical (name, args) MUST NOT inherit a foreign signature:
   const mixedHistory = [
     {
@@ -892,7 +894,7 @@ test('generateNative handles same-name parallel tool calls without id, split fun
 
     scenario = 'plain-sse-error';
     const r4 = await fetch(`http://127.0.0.1:${port}/`);
-    assert.equal(r4.status, 400);
+    assert.equal(r4.status, 502);
     assert.match((await r4.json()).error.message, /Upstream channel overloaded/);
   } finally {
     await close(server);

@@ -83,6 +83,9 @@ function makeHarness({externalSessionHashes = [], reduxState = null, failGetConf
   const client = {...rawMethods};
   const host = {
     fetch: async (url, req) => {
+      if(url.endsWith('/health'))return new Response('{}');
+      if(url.endsWith('/api/native-transport-begin'))return new Response('{"lease":"synthetic"}');
+      if(url.endsWith('/api/native-transport-end'))return new Response('{}');
       if (url.endsWith('/api/native-can-park')) {
         events.push('checkCanPark');
         return new Response(JSON.stringify({canPark: canParkDaemon}), {status: 200});

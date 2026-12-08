@@ -325,6 +325,9 @@ test('Hybrid Orchestrator session (Official Planner + Third-Party Executor) rout
 
     const host = {
       fetch: async (url, req) => {
+        if(url.endsWith('/health'))return new Response('{}');
+        if(url.endsWith('/api/native-transport-begin'))return new Response('{"lease":"synthetic"}');
+        if(url.endsWith('/api/native-transport-end'))return new Response('{}');
         if (url.endsWith('/api/native-can-park')) {
           return new Response(JSON.stringify({canPark: proxy.activeExternalStreams() === 0}), {status: 200});
         }
