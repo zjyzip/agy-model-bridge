@@ -11,12 +11,12 @@ const temp=mkdtempSync(join(tmpdir(),'agy-security-regression-'));
 process.env.AGY_MODEL_BRIDGE_TEST_ROOT=temp;
 const {postStream}=await import('../lib/sse-transport.mjs');
 const {providerFetch}=await import('../lib/provider-fetch.mjs');
-const {readResponseText}=await import('../lib/local-http.mjs');
+const {readResponseText,isLoopbackAuthority}=await import('../lib/local-http.mjs');
 const {SignatureStore}=await import('../lib/signature-vault.mjs');
 const {endpoint,saveProvider,validateCustomHeaders,load}=await import('../lib/store.mjs');
 const {generateNative}=await import('../lib/native-protocol.mjs');
 const {createSidecarProxyServer}=await import('../sidecars/manager/main.mjs');
-const {acquireProcessLock}=await import('../lib/process-lock.mjs');
+const {acquireProcessLock,isProcessAlive}=await import('../lib/process-lock.mjs');
 const {NativeSessions}=await import('../lib/native-sessions.mjs');
 const {UsageLedger}=await import('../lib/usage-stats.mjs');
 const {buildAnthropicPayload}=await import('../lib/protocol-anthropic.mjs');
@@ -105,6 +105,25 @@ test('Sidecar denies evil Host, tokenless API calls and empty configured authent
  assert.equal(forwarded,1);await close(daemon);
 });
 
+test('Sidecar accepts the authenticated loopback gateway Host when its port differs from the listener',async()=>{
+ const daemon=createServer((_req,res)=>res.end('{"ok":true}'));await listen(daemon);
+ const sidecar=createSidecarProxyServer({token:'gateway-secret',getRuntime:async()=>({port:daemon.address().port,token:'daemon-secret'})});await listen(sidecar);
+ const port=sidecar.address().port,gatewayPort=port===65535?port-1:port+1;
+ const send=(host,path='/',token)=>new Promise((resolve,reject)=>{
+  const req=request(`http://127.0.0.1:${port}${path}`,{method:path==='/'?'GET':'POST',headers:{Host:host,...(token?{'X-Sidecar-Token':token}:{})}},res=>{res.resume();res.on('end',()=>resolve(res.statusCode))});req.on('error',reject);req.end(path==='/'?undefined:'{}');
+ });
+ try{
+  for(const host of [`localhost:${gatewayPort}`,`127.0.0.1:${gatewayPort}`,`[::1]:${gatewayPort}`]){
+   assert.equal(isLoopbackAuthority(host,port),false);
+   assert.equal(await send(host),200,host);
+   assert.equal(await send(host,'/api/state'),401,host);
+   assert.equal(await send(host,'/api/state','incorrect'),401,host);
+   assert.equal(await send(host,'/api/state','gateway-secret'),200,host);
+  }
+  for(const host of ['evil.example','localhost.evil.example:1234','localhost:0','localhost:65536','localhost:0123','localhost:1234@evil.example','127.0.0.2:1234','localhost','[::1]'])assert.equal(await send(host),403,host);
+ }finally{await close(sidecar);await close(daemon);}
+});
+
 test('damaged auxiliary files are quarantined, and ledger write failure stays observable without crashing',()=>{
  writeFileSync(join(temp,'native-sessions.json'),'{broken');writeFileSync(join(temp,'native-executor-sessions.json'),'{}');
  const sessions=new NativeSessions();assert.equal(sessions.routes.size,0);assert.equal(sessions.warnings.length,2);
@@ -116,6 +135,18 @@ test('damaged auxiliary files are quarantined, and ledger write failure stays ob
 test('PID-owned lock prevents concurrent owners and releases only the matching nonce',()=>{
  const file=join(temp,'process.lock');const release=acquireProcessLock(file);assert.equal(typeof release,'function');assert.equal(acquireProcessLock(file),null);
  release();const next=acquireProcessLock(file);assert.equal(typeof next,'function');release();assert.equal(acquireProcessLock(file),null);next();
+});
+
+test('Windows EPERM stale PID is checked against the OS process list without reclaiming a live or unconfirmed owner',()=>{
+ const denied=()=>{throw Object.assign(new Error('denied'),{code:'EPERM'})};
+ const check=result=>isProcessAlive(4321,{platform:'win32',probe:denied,enumerate:(_exe,args)=>{assert.deepEqual(args,['/FO','CSV','/NH']);return result}});
+ assert.equal(check({status:0,stdout:'"System","4","Services","0","12,000 K"\r\n"node.exe","43210","Console","1","12,000 K"\r\n'}),false);
+ assert.equal(check({status:0,stdout:'"node.exe","4321","Console","1","12,000 K"\r\n'}),true);
+ assert.equal(check({status:0,stdout:''}),true);
+ assert.equal(check({status:0,stdout:'unrecognized output'}),true);
+ assert.equal(check({status:1,stdout:''}),true);
+ assert.equal(check({status:null,error:new Error('timeout')}),true);
+ assert.equal(isProcessAlive(4321,{platform:'linux',probe:denied,enumerate:()=>{throw Error('unexpected')}}),true);
 });
 
 test('missing active Messages thinking state fails before send while a new user turn can recover',()=>{

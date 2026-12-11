@@ -30,7 +30,7 @@ const sidecarToken = process.env.ANTIGRAVITY_SIDECAR_UI_TOKEN || '';
 export function createSidecarProxyServer({token = sidecarToken, getRuntime = ensureRuntime} = {}) {
   return createServer(async (req, res) => {
     try {
-      if(!isLoopbackAuthority(req.headers.host, res.socket?.localPort,{pluginHost:true}))return json(res,403,{error:'Invalid host'});
+      if(!isLoopbackAuthority(req.headers.host, res.socket?.localPort,{pluginHost:true,gatewayHost:true}))return json(res,403,{error:'Invalid host'});
       const u = new URL(req.url || '/', 'http://127.0.0.1');
       const supplied = req.headers['x-sidecar-token'] || u.searchParams.get('token');
       const isStatic=req.method==='GET'&&['/','/app.js','/preload.js'].includes(u.pathname);
