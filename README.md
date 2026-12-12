@@ -48,7 +48,7 @@
 
 - **Windows 10 / 11**（凭据加密依赖 Windows DPAPI，暂不支持 macOS / Linux）。
 - **Node.js >= 22** 并加入 `PATH`；纯内置标准库实现，无需执行 `npm install`。
-- **Antigravity**（已实机验证 `2.37.0`、`2.38.0` 与 `2.39.0`；版本范围与边界见[宿主兼容指南](docs/native-compatibility.md)）。
+- **Antigravity**（已实机验证 `2.37.0`、`2.38.0`、`2.39.0` 与 `2.40.0` 的兼容定位及目录挂载；详细验证边界见[宿主兼容指南](docs/native-compatibility.md)）。
 
 ### 安装
 

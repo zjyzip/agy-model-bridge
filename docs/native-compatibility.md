@@ -11,7 +11,7 @@
 
 ## 运行时能力契约
 
-[sidebar.mjs](../lib/sidebar.mjs) 在同一 CDP 连接内枚举顶层词法绑定并执行脚本。若顶层词法列表为空，[native-cdp.mjs](../lib/native-cdp.mjs) 从实际 React provider 的只读函数闭包枚举候选，并通过 Redux root reducer 表定位被打包器 tree-shake 的 slice reducer；随后 [native-renderer.mjs](../lib/native-renderer.mjs) 仍对服务、slice、action、缓存及角色 provider 做语义验证。扫描全局属性时跳过访问器，不主动触发这些 getter。
+[sidebar.mjs](../lib/sidebar.mjs) 从 CDP 枚举中先筛选 `127.0.0.1` 上的 HTTP / HTTPS 页面，再通过页面运行时版本标记与 Antigravity 原生侧栏 selector 确认主窗口。2.37–2.39 使用的 HTTPS 与 2.40.0 使用的 HTTP 都可识别；普通本地网页、Sidecar 页面和其他非回环页面不会仅因本地地址而作为宿主 renderer。每个已确认窗口在同一 CDP 连接内枚举顶层词法绑定并执行脚本。若顶层词法列表为空，[native-cdp.mjs](../lib/native-cdp.mjs) 从实际 React provider 的只读函数闭包枚举候选，并通过 Redux root reducer 表定位被打包器 tree-shake 的 slice reducer；随后 [native-renderer.mjs](../lib/native-renderer.mjs) 仍对服务、slice、action、缓存及角色 provider 做语义验证。扫描全局属性时跳过访问器，不主动触发这些 getter。
 
 | 能力 | 识别依据 | 缺失或歧义时的行为 |
 | --- | --- | --- |
@@ -100,6 +100,6 @@
 
 实机审计会改变运行中的挂载状态，应在没有活跃生成或待审批工具轮次时执行。动态额度重置时间与倒计时描述需要与余额、上限分别判断。
 
-当前已确认的实机无生成审计基线为 **Windows Antigravity 2.37.0、2.38.0 与 2.39.0**，涵盖顶层词法与闭包两种定位路径、目录挂载与卸载、空闲时自动归位官方端点、守护进程失联后的渲染层自愈、Sidecar 重启后自动重挂，以及保留最新 `quotaInfo` 下的额度余额与上限一致性。不将已测版本的只读审计扩大为所有未来宿主版本或所有第三方上游模型的生成与工具往返保证；离线合成回归亦不能替代真实上游验证。
+实机基线：**Windows Antigravity 2.37.0、2.38.0、2.39.0 与 2.40.0**。2.40.0 改用本机 HTTP 主 renderer，1.4.4 原先只识别 HTTPS 页而将其漏掉；1.4.5 先以运行时版本和原生侧栏确认主窗口，再从 CDP 实机枚举确认模型 RPC、闭包 slice、缓存与角色 provider，并完成严格只读审计：20 项官方模型均启用，账户/权限/实验状态与额度余额及上限一致，挂载、重复挂载和恢复后仍停在官方端点。该轮官方生成与第三方请求均为 0。2.39.0 还验证了强制结束守护进程后的 renderer 自恢复与服务重启重挂；2.40.0 的这类故障注入未重复执行。未执行真实第三方生成与工具往返；不将已测版本的只读审计扩大为所有未来版本或所有上游模型已通过。离线合成回归不能替代真实模型生成与工具往返。
 
 若未来客户端将绑定隐藏到模块闭包、改写缓存结构、替换 React provider 层次或变更 RPC / slice 契约，需要依据实际结构适配；语义定位不保证任意内部重构都能自动兼容。

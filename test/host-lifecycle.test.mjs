@@ -9,15 +9,15 @@ import {createContext,runInContext} from 'node:vm';
 const temp = mkdtempSync(join(tmpdir(),'agy-host-lifecycle-'));
 process.env.AGY_MODEL_BRIDGE_TEST_ROOT = join(temp,'data');
 const {applyNativeEndpoint,removeNativeEndpoint,inspectNative} = await import('../lib/native-host.mjs');
-const {cdpEvalWithBindings} = await import('../lib/sidebar.mjs');
+const {targets:rendererTargets,cdpEvalWithBindings} = await import('../lib/sidebar.mjs');
 const {pluginDir} = await import('../lib/runtime.mjs');
 const {installPluginFiles,uninstallPlugin,assertSafePath,stopBridgeRuntime} = await import('../lib/installer.mjs');
 const official = 'https://daily-cloudcode-pa.googleapis.com', local = 'http://127.0.0.1:2/native/mock';
 
-function pageFixture({failEnumeration = false, protocolError = null} = {}) {
+function pageFixture({failEnumeration = false, protocolError = null, origin = 'https://127.0.0.1:12345', appVersion = '2.37.0', hasSidebar = true} = {}) {
   const context = createContext({setTimeout,clearTimeout,setInterval,clearInterval,AbortSignal,Response,URL});
   runInContext(`
-    var location={origin:'https://127.0.0.1:12345'};
+    var location={origin:${JSON.stringify(origin)}};
     var endpoint=${JSON.stringify(official)}, mutations=[];
     var base={clientModelConfigs:[{modelId:'official',label:'Official',modelOrAlias:{choice:{case:'model',value:1400}}}]};
     var state={userStatus:{email:'test@example.invalid',userTier:{id:'official'},cascadeModelConfigData:base}};
@@ -31,21 +31,21 @@ function pageFixture({failEnumeration = false, protocolError = null} = {}) {
     var client={setCloudCodeURL:async v=>{endpoint=v.url;mutations.push(v.url)},getCascadeModelConfigData:async()=>endpoint.startsWith('http:')?{...base,clientModelConfigs:[...base.clientModelConfigs,{modelId:'agy-native-test',label:'External',modelOrAlias:{choice:{case:'model',value:2201}}}]}:base};
     var core={authService:{_lsClient:client},cloudCodeService:{getAvailableModels:async()=>({models:endpoint.startsWith('http:')?{official:{},'agy-native-test':{}}:{official:{}}})}};
     var anchor={__reactFiber$test:{tag:10,memoizedProps:{value:{core}},return:{tag:10,memoizedProps:{value:{store}},return:null}}};
-    var document={querySelectorAll:()=>[anchor]};var window=globalThis;
-    var __APP_CONFIG__={appVersion:'2.37.0'};
+    var document={querySelectorAll:()=>[anchor],querySelector:selector=>selector==='[data-testid="sidebar-navigation-items"]'&&${JSON.stringify(hasSidebar)}?anchor:null};var window=globalThis;
+    var __APP_CONFIG__={appVersion:${JSON.stringify(appVersion)}};
     const modelCache=new WeakMap;
     function cacheEntry(service){var e=modelCache.get(service);e||(e={},modelCache.set(service,e));return e}
     function loadModels(service){var e=cacheEntry(service);if(e.result&&Date.now()-e.result.fetchedAtMs<3e5)return Promise.resolve(e.result.response);e.inFlight||(e.inFlight=service.getAvailableModels().then(response=>{e.result={response,fetchedAtMs:Date.now()};return response}).finally(()=>{e.inFlight=undefined}));return e.inFlight}
   `,context);
-  return {context,failEnumeration,protocolError,enumerations:0};
+  return {context,origin,failEnumeration,protocolError,enumerations:0};
 }
 
-async function mockCdp(fixtures,run) {
+async function mockCdp(fixtures,run,extraTargets = []) {
   const savedFetch=globalThis.fetch,savedWebSocket=globalThis.WebSocket,savedAppData=process.env.APPDATA;
   process.env.APPDATA=temp;
   mkdirSync(join(temp,'Antigravity'),{recursive:true});
   writeFileSync(join(temp,'Antigravity','DevToolsActivePort'),'12345\n');
-  const targets=fixtures.map((_,i)=>({id:String(i),type:'page',url:'https://127.0.0.1:12345',webSocketDebuggerUrl:'ws://test/'+i}));
+  const targets=[...fixtures.map((f,i)=>({id:String(i),type:'page',url:f.origin,webSocketDebuggerUrl:'ws://test/'+i})),...extraTargets];
   globalThis.fetch=async url=>{assert.match(String(url),/^http:\/\/127\.0\.0\.1:12345\/json\/list$/);return new Response(JSON.stringify(targets))};
   globalThis.WebSocket=class extends EventTarget {
     constructor(url){super();this.fixture=fixtures[Number(url.split('/').at(-1))];queueMicrotask(()=>this.dispatchEvent(new Event('open')))}
@@ -72,13 +72,32 @@ async function mockCdp(fixtures,run) {
 
 test.after(()=>rmSync(temp,{recursive:true,force:true}));
 
-test('actual host CDP scripts attach repeatedly and clear frozen native models on pause',async()=>{
-  const fixture=pageFixture();
+test('window discovery accepts HTTP and HTTPS loopback pages while excluding remote, credentialed and non-page targets',async()=>{
+  const fixtures=[pageFixture(),pageFixture({origin:'http://127.0.0.1:12346',appVersion:'2.40.0'}),pageFixture({origin:'http://127.0.0.1:12347',appVersion:'',hasSidebar:false})];
+  const excluded=[
+    {type:'page',url:'https://remote.example/'},
+    {type:'page',url:'http://127.0.0.1.evil.example/'},
+    {type:'page',url:'http://127.0.0.1@remote.example/'},
+    {type:'page',url:'http://user:password@127.0.0.1:12346/'},
+    {type:'page',url:'file:///C:/app/index.html'},
+    {type:'page',url:'data:text/html,loading'},
+    {type:'page',url:'plugin://agy-model-bridge--manager-12346/'},
+    {type:'page',url:'ws://127.0.0.1:12346/'},
+    {type:'page',url:'invalid url'},
+    {type:'iframe',url:'http://127.0.0.1:12346/'},
+  ].map((t,i)=>({...t,id:'excluded-'+i}));
+  await mockCdp(fixtures,async()=>assert.deepEqual((await rendererTargets()).map(t=>t.id),['0','1']),excluded);
+});
+
+for(const [origin,appVersion] of [['https://127.0.0.1:12345','2.37.0'],['http://127.0.0.1:12346','2.40.0']])test(`actual host CDP scripts attach repeatedly and clear frozen native models on pause (${appVersion}, ${new URL(origin).protocol})`,async()=>{
+  const fixture=pageFixture({origin,appVersion});
   await mockCdp([fixture],async()=>{
     const options={externalIds:['agy-native-test'],executorIds:[],plannerIds:[],officialEndpoint:official,allowPark:true};
     const first=await applyNativeEndpoint(local,options);
     assert.equal(first.pages[0].imported.length,1);
     assert.equal(first.pages[0].compatibility.modelCache,'modelCache');
+    assert.equal(first.pages[0].compatibility.appVersion,appVersion);
+    assert.equal(first.pages[0].origin,origin);
     assert.equal(runInContext('endpoint',fixture.context),official);
     await applyNativeEndpoint(local,options);
     assert.equal(runInContext('state.userStatus.cascadeModelConfigData.clientModelConfigs.length',fixture.context),2);

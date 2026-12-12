@@ -499,8 +499,8 @@ test('startNativeProxy supports /v1main endpoints, streams non-generate official
 });
 
 test('UI bundle syntax, DOM ID bindings, formatTokens decimal/binary precision, and sidebar v6 floating window script are valid', () => {
-  assert.equal(BRIDGE_VERSION, '1.4.4');
-  assert.equal(desiredBridgeVersion(), '1.4.4');
+  assert.equal(BRIDGE_VERSION, '1.4.5');
+  assert.equal(desiredBridgeVersion(), '1.4.5');
   assert.equal(compareVersions('1.4.0', '1.3.2'), 1);
   assert.equal(compareVersions('1.4.0', '1.4.0'), 0);
   assert.equal(compareVersions('1.0.2', '1.0.10'), -1);
