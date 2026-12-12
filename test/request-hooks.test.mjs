@@ -1,4 +1,5 @@
 import test from 'node:test';
+import {testTransport} from './helpers/transport.mjs';
 import assert from 'node:assert/strict';
 import {installNativeRequestHooks} from '../lib/native-request-hooks.mjs';
 const external='agy-native-test',cid='11111111-2222-3333-4444-555555555555';
@@ -7,7 +8,8 @@ function fixture({pinResult,fail=false}={}){
  const start=async function(payload,options){sent.push({type:'start',payload,options,self:this});return{cascadeId:cid}};
  const send=async function(payload,options){sent.push({type:'send',payload,options,self:this});return{ok:true}};
  const client={startCascade:start,sendUserCascadeMessage:send,setCloudCodeURL:async value=>endpoints.push(value)};
- const host={fetch:async(_url,request)=>{if(_url.endsWith('/health')){if(fail)throw Error('synthetic local manager unavailable');return new Response('{}');}if(_url.endsWith('/api/native-transport-begin'))return new Response('{"lease":"synthetic"}');if(_url.endsWith('/api/native-transport-end'))return new Response('{}');const value=JSON.parse(request.body);pins.push(value);if(fail)throw new Error('synthetic local manager unavailable');return new Response(JSON.stringify(pinResult||{external:value.modelEnum===2200||value.modelId===external,modelId:value.modelEnum===2200||value.modelId===external?external:null}),{status:200})}};
+ const transport=testTransport('http://127.0.0.1:2/native/synthetic');
+ const host={fetch:async(_url,request)=>{if(_url.endsWith('/health')){if(fail)throw Error('synthetic local manager unavailable');return new Response('{}');}if(_url.includes('/api/native-transport-'))return transport(_url,request);const value=JSON.parse(request.body);pins.push(value);if(fail)throw new Error('synthetic local manager unavailable');return new Response(JSON.stringify(pinResult||{external:value.modelEnum===2200||value.modelId===external,modelId:value.modelEnum===2200||value.modelId===external?external:null}),{status:200})}};
  const options={config:{clientModelConfigs:[{modelId:'official',modelOrAlias:{choice:{case:'model',value:1400}}},{modelId:external,modelOrAlias:{choice:{case:'model',value:2200}}}]},externalIds:[external],managerUrl:'http://127.0.0.1:1',managerToken:'synthetic',nativeUrl:'http://127.0.0.1:2/native/synthetic'};
  installNativeRequestHooks(host,client,options);return{client,host,options,sent,pins,endpoints,start,send};
 }

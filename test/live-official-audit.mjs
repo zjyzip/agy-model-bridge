@@ -9,6 +9,7 @@ import {join} from 'node:path';
 import {targets,cdpEvalWithBindings} from '../lib/sidebar.mjs';
 import {root} from '../lib/store.mjs';
 import {resolveRoleModelIds} from '../lib/native-host.mjs';
+import {HOOK_VERSION} from '../lib/native-request-hooks.mjs';
 import {isUserStatusSlice,resolveModelCache,resolveRendererCapabilities} from '../lib/native-renderer.mjs';
 
 const rt = JSON.parse(readFileSync(join(root,'runtime.json'),'utf8'));
@@ -21,7 +22,7 @@ const api = async action => {
   return result;
 };
 const requested = await api('status'), initiallyEnabled = requested.native.enabled;
-const page = (await targets())[0];
+const page = (await targets({strict:true}))[0];
 if (!page) throw Error('No live Antigravity window');
 const roles = resolveRoleModelIds();
 const captureScript = `(async()=>{
@@ -30,7 +31,7 @@ const captureScript = `(async()=>{
   const status=(await client.getUserStatus({})).userStatus;
   // Role augmentation wraps this RPC. Compare the actual official response,
   // then independently validate the allowed UI role extension below.
-  const rawFlags=client.getMendelFlags.__raw||client.getMendelFlags;
+  const rawFlags=client.getMendelFlags.__agyBridgeWrapper?client.getMendelFlags.__agyBridgeOriginal:(client.getMendelFlags.__raw||client.getMendelFlags);
   const experiments=(await rawFlags.call(client,{})).experimentConfig;
   const quota=(await client.retrieveUserQuotaSummary({})).response;
   const sort=x=>{if(typeof x==='bigint')return x.toString();if(Array.isArray(x))return x.map(sort);if(!x||typeof x!=='object')return x;return Object.fromEntries(Object.keys(x).sort().filter(k=>k!=='$typeName').map(k=>[k,sort(x[k])]))};
@@ -75,8 +76,16 @@ try {
   await api('detach');
   const directAfter = await capture();
   const counters = await api('status');
-  const quotaChanges = [...new Set([...changes(directBefore.quotaMutable,attached.quotaMutable),...changes(directBefore.quotaMutable,directAfter.quotaMutable)])];
-  const quotaBalanceChanges = quotaChanges.filter(path=>!/(^|\.)resetTime(\.|$)/.test(path)&&!/^quota\.groups\.\d+\.buckets\.\d+\.description$/.test(path));
+  const expectedOfficial = counters.native?.officialEndpoint || requested.native?.officialEndpoint;
+  const stageQuotaChanges = [
+    ...changes(directBefore.quotaMutable,attached.quotaMutable).map(p=>({stage:'attached',path:p})),
+    ...changes(directBefore.quotaMutable,reapplied.quotaMutable).map(p=>({stage:'reapplied',path:p})),
+    ...changes(directBefore.quotaMutable,directAfter.quotaMutable).map(p=>({stage:'restored',path:p})),
+  ];
+  const quotaChanges = [...new Set(stageQuotaChanges.map(x=>`${x.stage}:${x.path}`))];
+  const quotaBalanceChanges = stageQuotaChanges
+    .filter(({path})=>!/(^|\.)resetTime(\.|$)/.test(path)&&!/^quota\.groups\.\d+\.buckets\.\d+\.description$/.test(path))
+    .map(x=>`${x.stage}:${x.path}`);
   const equalAll = key => [attached,reapplied,directAfter].every(x=>digest(x[key])===digest(directBefore[key]));
   const officialRolesPreserved = attached.roleParsed && directBefore.roleParsed &&
     ['executors','orchestrators'].every(key=>JSON.stringify(attached.roleParsed[key].filter(id=>!id.startsWith('agy-native-')))===JSON.stringify(directBefore.roleParsed[key]));
@@ -102,7 +111,8 @@ try {
     officialRolesPreserved:Boolean(officialRolesPreserved),authorizedRolesMatch:Boolean(authorizedRolesMatch),
     roleStateRestoredOnPause:digest(directBefore.roleState)===digest(directAfter.roleState),
     hooksRemovedOnPause:!directAfter.hooks,externalModelsRemovedOnPause:!directAfter.modelIds.some(id=>roles.externalIds.includes(id)),
-    parkedOnOfficialWhenIdle:attached.activeEndpoint?.startsWith('https://')===true,
+    hookRecordedEndpointOnOfficialWhenIdle:Boolean(expectedOfficial)&&attached.activeEndpoint===expectedOfficial&&reapplied.activeEndpoint===expectedOfficial,
+    currentHookInstalled:[attached,reapplied].every(stage=>stage.hookVersion===HOOK_VERSION),
     quotaBalancesAndLimitsIdentical:quotaBalanceChanges.length===0,quotaBalanceChangedFieldPaths:quotaBalanceChanges,
     quotaChangedFieldPaths:quotaChanges,
   };

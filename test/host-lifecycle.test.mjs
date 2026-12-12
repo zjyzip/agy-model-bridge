@@ -8,7 +8,8 @@ import {createContext,runInContext} from 'node:vm';
 
 const temp = mkdtempSync(join(tmpdir(),'agy-host-lifecycle-'));
 process.env.AGY_MODEL_BRIDGE_TEST_ROOT = join(temp,'data');
-const {applyNativeEndpoint,removeNativeEndpoint,inspectNative} = await import('../lib/native-host.mjs');
+const {applyNativeEndpoint,removeNativeEndpoint,inspectNative,installNativeHooks} = await import('../lib/native-host.mjs');
+const {HOOK_VERSION} = await import('../lib/native-request-hooks.mjs');
 const {targets:rendererTargets,cdpEvalWithBindings} = await import('../lib/sidebar.mjs');
 const {pluginDir} = await import('../lib/runtime.mjs');
 const {installPluginFiles,uninstallPlugin,assertSafePath,stopBridgeRuntime} = await import('../lib/installer.mjs');
@@ -31,7 +32,8 @@ function pageFixture({failEnumeration = false, protocolError = null, origin = 'h
     var client={setCloudCodeURL:async v=>{endpoint=v.url;mutations.push(v.url)},getCascadeModelConfigData:async()=>endpoint.startsWith('http:')?{...base,clientModelConfigs:[...base.clientModelConfigs,{modelId:'agy-native-test',label:'External',modelOrAlias:{choice:{case:'model',value:2201}}}]}:base};
     var core={authService:{_lsClient:client},cloudCodeService:{getAvailableModels:async()=>({models:endpoint.startsWith('http:')?{official:{},'agy-native-test':{}}:{official:{}}})}};
     var anchor={__reactFiber$test:{tag:10,memoizedProps:{value:{core}},return:{tag:10,memoizedProps:{value:{store}},return:null}}};
-    var document={querySelectorAll:()=>[anchor],querySelector:selector=>selector==='[data-testid="sidebar-navigation-items"]'&&${JSON.stringify(hasSidebar)}?anchor:null};var window=globalThis;
+    var sidebarVisible=${JSON.stringify(hasSidebar)};
+    var document={querySelectorAll:()=>[anchor],querySelector:selector=>selector==='[data-testid="sidebar-navigation-items"]'&&sidebarVisible?anchor:null};var window=globalThis;
     var __APP_CONFIG__={appVersion:${JSON.stringify(appVersion)}};
     const modelCache=new WeakMap;
     function cacheEntry(service){var e=modelCache.get(service);e||(e={},modelCache.set(service,e));return e}
@@ -73,7 +75,15 @@ async function mockCdp(fixtures,run,extraTargets = []) {
 test.after(()=>rmSync(temp,{recursive:true,force:true}));
 
 test('window discovery accepts HTTP and HTTPS loopback pages while excluding remote, credentialed and non-page targets',async()=>{
-  const fixtures=[pageFixture(),pageFixture({origin:'http://127.0.0.1:12346',appVersion:'2.40.0'}),pageFixture({origin:'http://127.0.0.1:12347',appVersion:'',hasSidebar:false})];
+  const detachedSidebarAttachedBridge=pageFixture({origin:'http://127.0.0.1:12348',appVersion:'2.40.0',hasSidebar:false});
+  runInContext(`window.__agyNativeModelHooks={version:${HOOK_VERSION}}`,detachedSidebarAttachedBridge.context);
+  const fixtures=[
+    pageFixture(),
+    pageFixture({origin:'http://127.0.0.1:12346',appVersion:'2.40.0'}),
+    pageFixture({origin:'http://127.0.0.1:12347',appVersion:'',hasSidebar:false}),
+    pageFixture({origin:'http://127.0.0.1:12349',appVersion:'   ',hasSidebar:true}),
+    detachedSidebarAttachedBridge,
+  ];
   const excluded=[
     {type:'page',url:'https://remote.example/'},
     {type:'page',url:'http://127.0.0.1.evil.example/'},
@@ -86,7 +96,48 @@ test('window discovery accepts HTTP and HTTPS loopback pages while excluding rem
     {type:'page',url:'invalid url'},
     {type:'iframe',url:'http://127.0.0.1:12346/'},
   ].map((t,i)=>({...t,id:'excluded-'+i}));
-  await mockCdp(fixtures,async()=>assert.deepEqual((await rendererTargets()).map(t=>t.id),['0','1']),excluded);
+  await mockCdp(fixtures,async()=>assert.deepEqual((await rendererTargets()).map(t=>t.id),['0','1','4']),excluded);
+});
+
+test('collapsed sidebar after attachment still restores official endpoint, disposes hooks/keepers and cleans directory on pause, while non-closed enumeration faults fail closed',async()=>{
+  const fixture=pageFixture({origin:'http://127.0.0.1:12350',appVersion:'2.40.0',hasSidebar:true});
+  await mockCdp([fixture],async()=>{
+    const options={externalIds:['agy-native-test'],executorIds:[],plannerIds:[],officialEndpoint:official,allowPark:false};
+    await applyNativeEndpoint(local,options);
+    await installNativeHooks({managerUrl:'http://127.0.0.1:1',managerToken:'t',nativeUrl:local,officialEndpoint:official,externalIds:['agy-native-test'],executorIds:[],plannerIds:[],allowPark:false});
+    assert.equal(runInContext('endpoint',fixture.context),local);
+    assert.equal(runInContext('window.__agyNativeModelHooks?.version',fixture.context),HOOK_VERSION);
+    assert.equal(runInContext('!!window.__agyNativeModelKeeper',fixture.context),true);
+    // Collapse / unmount native sidebar DOM after attachment:
+    runInContext('sidebarVisible=false',fixture.context);
+    const paused=await removeNativeEndpoint({officialEndpoint:official});
+    assert.equal(paused.pages.length,1);
+    assert.equal(paused.pages[0].restored,true);
+    assert.equal(runInContext('endpoint',fixture.context),official);
+    assert.equal(runInContext('!!window.__agyNativeModelHooks',fixture.context),false);
+    assert.equal(runInContext('!!window.__agyNativeModelKeeper',fixture.context),false);
+    assert.equal(runInContext('state.userStatus.cascadeModelConfigData.clientModelConfigs.length',fixture.context),1);
+  });
+  // Distinguish closed client (ECONNREFUSED -> empty pages) vs active enumeration fault (Timeout / HTTP 500 -> fail closed):
+  const savedFetch=globalThis.fetch,savedAppData=process.env.APPDATA;
+  process.env.APPDATA=temp;
+  mkdirSync(join(temp,'Antigravity'),{recursive:true});
+  writeFileSync(join(temp,'Antigravity','DevToolsActivePort'),'12345\n');
+  try{
+    globalThis.fetch=async()=>{throw Object.assign(new TypeError('fetch failed'),{cause:{code:'ECONNREFUSED'}})};
+    assert.deepEqual(await removeNativeEndpoint({officialEndpoint:official}),{pages:[],requested:[]});
+    globalThis.fetch=async()=>{throw new DOMException('The operation was aborted','TimeoutError')};
+    await assert.rejects(removeNativeEndpoint({officialEndpoint:official}),/无法枚举宿主窗口/);
+    globalThis.fetch=async()=>Response.json([],{status:500});
+    await assert.rejects(removeNativeEndpoint({officialEndpoint:official}),/HTTP 500/);
+    globalThis.fetch=async()=>Response.json([{type:'page',id:'lost',url:'http://127.0.0.1:12350/'}]);
+    await assert.rejects(removeNativeEndpoint({officialEndpoint:official}),/未能确认/);
+    globalThis.fetch=async()=>Response.json([]);
+    assert.deepEqual(await removeNativeEndpoint({officialEndpoint:official}),{pages:[],requested:[]});
+  }finally{
+    globalThis.fetch=savedFetch;
+    if(savedAppData===undefined)delete process.env.APPDATA;else process.env.APPDATA=savedAppData;
+  }
 });
 
 for(const [origin,appVersion] of [['https://127.0.0.1:12345','2.37.0'],['http://127.0.0.1:12346','2.40.0']])test(`actual host CDP scripts attach repeatedly and clear frozen native models on pause (${appVersion}, ${new URL(origin).protocol})`,async()=>{
@@ -198,7 +249,7 @@ test('actual manager mount backs off blocked discovery while keeping sidebar and
   let inspection=[{signedIn:true,synced:false,compatibility:{attachError:'blocked cache relation'}}];
   const calls={sidebar:0,inspect:0,apply:0};
   const context=createContext({
-    Date:{now:()=>now},
+    Date:{now:()=>now}, officialEndpoint:official,
     managerUrl:'http://127.0.0.1:1',token:'synthetic',
     preferences:()=>({enabled:true}),load:()=>({selected:[{}]}),
     mountSidebar:async()=>{calls.sidebar++;if(failSidebar)throw Error('sidebar unavailable');return {mounted:1}},
@@ -221,9 +272,13 @@ test('actual manager mount backs off blocked discovery while keeping sidebar and
   for(const [time,delay] of [[15000,30000],[45000,60000],[105000,60000]]){
     now=time;await mount();assert.equal(value('autoRetryDelayMs'),delay);
   }
-  inspection=[{signedIn:true,synced:true,compatibility:{attachError:null}}];
+  inspection=[{signedIn:true,synced:true,activeEndpoint:official,compatibility:{attachError:null}}];
   runInContext('resetAutoRetry();nativeState.attached=true',context);
   await mount();
+  assert.equal(value('nativeState.parkedOfficial'),true);
+  inspection[0].activeEndpoint=null;
+  await mount();
+  assert.equal(value('nativeState.parkedOfficial'),false,'an unknown endpoint is not a confirmed recovery');
   assert.equal(value('nextAutoRetryAt'),0);
   assert.equal(value('autoRetryDelayMs'),0);
   inspection=[{signedIn:false}];

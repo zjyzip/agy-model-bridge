@@ -1,4 +1,5 @@
 import test from 'node:test';
+import {testTransport} from './helpers/transport.mjs';
 import assert from 'node:assert/strict';
 import {createServer} from 'node:http';
 import {mkdtempSync, rmSync} from 'node:fs';
@@ -296,7 +297,7 @@ test('Hybrid Orchestrator session (Official Planner + Third-Party Executor) rout
 
     const client = {
       setCloudCodeURL: async ({url}) => events.push(`url:${url}`),
-      getCascadeModelConfigData: async () => ({clientModelConfigs: []}),
+      getCascadeModelConfigData: async () => ({clientModelConfigs: [{modelId:extId,modelOrAlias:{choice:{value:extEnum}}}]}),
       getMendelFlags: async () => ({
         experimentConfig: {
           experiments: [
@@ -323,11 +324,11 @@ test('Hybrid Orchestrator session (Official Planner + Third-Party Executor) rout
       forkConversation: async payload => ({newCascadeId: 'forked-hybrid-1234-5678'}),
     };
 
+    const transport = testTransport(proxy.url, officialUrl, {proxy});
     const host = {
       fetch: async (url, req) => {
         if(url.endsWith('/health'))return new Response('{}');
-        if(url.endsWith('/api/native-transport-begin'))return new Response('{"lease":"synthetic"}');
-        if(url.endsWith('/api/native-transport-end'))return new Response('{}');
+        if(url.includes('/api/native-transport-'))return transport(url,req);
         if (url.endsWith('/api/native-can-park')) {
           return new Response(JSON.stringify({canPark: proxy.activeExternalStreams() === 0}), {status: 200});
         }
@@ -538,4 +539,416 @@ test('Hybrid handoff scrubs foreign CloudCode thoughtSignatures, clamps context 
   } finally {
     await close(srv);
   }
+});
+
+test('2.40.0 AntigravityHubAuthProvider silent UpdateEndpointURL clobber is healed mid-turn without looping or unparking idle sessions', async () => {
+  const saved = saveProvider(
+    {name: 'A6Relay', baseUrl: 'https://relay.example.com/v1', apiKey: 'sk-a6'},
+    {encrypt: s => `enc:${s}`},
+  );
+  const pid = saved.providers[0].id;
+  const selectedState = selectModels([
+    {
+      providerId: pid,
+      model: 'gpt-6.1-sol',
+      maxInputTokens: 400000,
+      maxOutputTokens: 128000,
+      maxTokensMode: 'completion',
+      allowOrchestratorExecutor: true,
+      allowOrchestratorPlanner: false,
+    },
+  ]);
+  const model = selectedState.selected[0];
+  const extId = idFor(model);
+  const cat = injectCatalogue(
+    {
+      models: {
+        'gemini-4-carbon-high': {displayName: 'Gemini 4 Carbon (High)', model: 'MODEL_PLACEHOLDER_M427'},
+        'gemini-pro-orchestrator-neon': {displayName: 'Orchestrator', model: 'MODEL_PLACEHOLDER_M537'},
+      },
+      agentModelSorts: [],
+    },
+    [model],
+  );
+  const extEnum = Number(/^MODEL_PLACEHOLDER_M(\d+)$/.exec(cat.models[extId].model)[1]) + 1000;
+  const sessions = new NativeSessions({persist: false});
+  sessions.setCatalogue(cat, {externalIds: [extId]});
+
+  let externalCalls = 0;
+  let clobberNotifications = 0;
+  let hooksRef = null;
+  let recovered;
+
+  // Official Google ESF mock: returns 404 NOT_FOUND if an external agy-native-* model ever leaks past local proxy!
+  const officialServer = createServer(async (req, res) => {
+    let raw = '';
+    for await (const c of req) raw += c;
+    if (req.url?.startsWith('/v1internal:loadCodeAssist')) {
+      res.writeHead(200, {'Content-Type': 'application/json'});
+      res.end(JSON.stringify({currentTier: {id: 'g1-ultra-tier'}}));
+      return;
+    }
+    if (req.url?.startsWith('/v1internal:fetchAvailableModels')) {
+      res.writeHead(200, {'Content-Type': 'application/json'});
+      res.end(JSON.stringify({models: {'gemini-4-carbon-high': {displayName: 'Gemini 4 Carbon (High)', model: 'MODEL_PLACEHOLDER_M427'}}}));
+      return;
+    }
+    const body = JSON.parse(raw || '{}');
+    if (String(body.model || '').startsWith('agy-native-')) {
+      res.writeHead(404, {'Content-Type': 'text/event-stream', Server: 'ESF'});
+      res.end(JSON.stringify({error: {code: 404, message: 'Requested entity was not found.', status: 'NOT_FOUND'}}));
+      return;
+    }
+    res.writeHead(200, {'Content-Type': 'text/event-stream'});
+    res.end('data: {"response":{"candidates":[{"index":0,"content":{"role":"model","parts":[{"text":"Carbon plan"}]}}]}}\r\n\r\n');
+  });
+  await listen(officialServer);
+
+  const officialUrl = `http://127.0.0.1:${officialServer.address().port}`;
+  let lsEndpoint = officialUrl;
+
+  const proxy = await startNativeProxy({
+    sessions,
+    upstream: officialUrl,
+    inject: p => injectCatalogue(p, [model]),
+    onAuthEndpointClobber: () => { clobberNotifications++; },
+    generate: async (env, res) => {
+      assert.equal(env.model, extId);
+      externalCalls++;
+      res.writeHead(200, {'Content-Type': 'text/event-stream'});
+      res.end('data: {"response":{"candidates":[{"index":0,"content":{"role":"model","parts":[{"text":"Executor OK"}]},"finishReason":"STOP"}]}}\r\n\r\n');
+    },
+  });
+  const transport = testTransport(proxy.url, officialUrl, {proxy});
+
+  try {
+    // Negative control first: sending extId directly to officialUrl returns Google ESF HTTP 404!
+    const directLeak = await fetch(officialUrl + '/v1internal:streamGenerateContent?alt=sse', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({model: extId, requestType: 'agent', request: {contents: []}}),
+    });
+    assert.equal(directLeak.status, 404);
+
+    const cid = 'cf1d0568-fa75-4206-b8e7-75f923f7c8fb';
+    const reduxState = {
+      trajectorySummaries: {summaries: {[cid]: {status: 2, notFullyIdle: true, hasActivity: true}}},
+      conversation: {startingConversations: {}},
+      modelSelection: {byConversation: {[cid]: {model: 1537}}},
+    };
+
+    const setUrlCalls = [];
+    const origGetAuthStatus = async payload => {
+      // Simulate AntigravityHubAuthProvider.UpdateEndpointURL silently resetting Go's p.endpointURL:
+      lsEndpoint = officialUrl;
+      return {authenticated: true, probe: payload?.probe === true};
+    };
+
+    const client = {
+      setCloudCodeURL: async ({url}) => {
+        lsEndpoint = url;
+        setUrlCalls.push(url);
+        // Simulate CodeAssistClient.SetEndpointURL -> resetCaches(refresh=true) firing 1 loadCodeAssist:
+        await fetch(lsEndpoint + '/v1internal:loadCodeAssist', {method: 'POST', body: '{}'});
+      },
+      getCascadeModelConfigData: async () => {
+        const r = await fetch(lsEndpoint + '/v1internal:fetchAvailableModels', {method: 'POST', body: '{}'});
+        const catalogue = await r.json();
+        return {clientModelConfigs: Object.entries(catalogue.models).map(([modelId, entry]) => ({
+          modelId, modelOrAlias:{choice:{value: Number(entry.model.split('_M').at(-1)) + 1000}},
+        }))};
+      },
+      getAuthStatus: origGetAuthStatus,
+      sendUserCascadeMessage: async () => ({ok: true}),
+    };
+
+    const host = {
+      fetch: async (url, req) => {
+        if (url.endsWith('/health')) return new Response('{}');
+        if (url.includes('/api/native-transport-')) return transport(url, req);
+        if (url.endsWith('/api/native-can-park')) {
+          const idle = !host.__agyNativeModelHooks?.hasRunningExternalCascade?.();
+          return new Response(JSON.stringify({canPark: idle}), {status: 200});
+        }
+        return new Response(JSON.stringify(sessions.pin(JSON.parse(req.body))), {status: 200});
+      },
+    };
+
+    installNativeRequestHooks(host, client, {
+      config: {
+        clientModelConfigs: [
+          {modelId: 'gemini-4-carbon-high', label: 'Gemini 4 Carbon (High)', modelOrAlias: {choice: {value: 1427}}},
+          {modelId: 'gemini-pro-orchestrator-neon', label: 'Orchestrator', modelOrAlias: {choice: {value: 1537}}},
+          {modelId: extId, label: 'gpt-6.1-sol', modelOrAlias: {choice: {value: extEnum}}},
+        ],
+      },
+      externalIds: [extId],
+      executorIds: [extId],
+      plannerIds: [],
+      externalSessionHashes: [],
+      managerUrl: 'http://127.0.0.1:19992',
+      managerToken: 'tok',
+      nativeUrl: proxy.url,
+      officialUrl,
+      parked: true,
+      store: {getState: () => reduxState},
+      prefsProvider: {getState: () => ({getPrefValue: k => (k === 'orchestratorExecutorModel' ? extEnum : 1427)})},
+    });
+    hooksRef = host.__agyNativeModelHooks;
+
+    // 1. A single resetCaches refresh inside a real setter does not self-trigger.
+    await client.sendUserCascadeMessage({
+      cascadeId: cid,
+      cascadeConfig: {plannerConfig: {planModel: 1427, planExecuteConfig: {executionModel: extEnum}}},
+    });
+    assert.equal(lsEndpoint, proxy.url);
+    assert.equal(clobberNotifications, 0, 'resetCaches loadCodeAssist after setCloudCodeURL must not self-trigger');
+
+    // 2. Simulate 6-minute background ValidateAndOnboardAccount mid-Carbon-stream:
+    //    First hits /v1internal:loadCodeAssist on lsEndpoint (proxy.url), then silently resets lsEndpoint = officialUrl!
+    const bgResp = await fetch(lsEndpoint + '/v1internal:loadCodeAssist', {method: 'POST', body: '{}'});
+    assert.equal(bgResp.status, 200);
+    lsEndpoint = officialUrl; // AntigravityHubAuthProvider.UpdateEndpointURL silent clobber!
+    assert.equal(clobberNotifications, 1, 'unexpected background refresh notifies exactly once');
+    recovered = await hooksRef.reassertNativeEndpoint();
+    assert.equal(recovered, true);
+    assert.equal(clobberNotifications, 1);
+    assert.equal(lsEndpoint, proxy.url, 'lsEndpoint is healed back to local proxy without looping');
+
+    // 3. Carbon Planner calls exit_plan_mode -> Executor sends model: extId to lsEndpoint -> 200 OK (NOT 404!):
+    const execResp = await fetch(lsEndpoint + '/v1internal:streamGenerateContent?alt=sse', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({model: extId, requestType: 'agent', request: {sessionId: sessionHash(cid), contents: []}}),
+    });
+    assert.equal(execResp.status, 200);
+    assert.equal(externalCalls, 1);
+
+    // 4. Renderer focus check calls client.getAuthStatus while session is active -> return value returns immediately without blocking, marks stale, and background re-assert heals clobber:
+    const authRes = await client.getAuthStatus({probe: true});
+    assert.deepEqual(authRes, {authenticated: true, probe: true});
+    await hooksRef.reassertNativeEndpoint();
+    assert.equal(clobberNotifications, 1, 'auth-triggered write also consumes only its own echo');
+    assert.equal(lsEndpoint, proxy.url);
+
+    // 5. Out-of-band drift after >= 2500ms is also healed by activateNative() on next user send:
+    lsEndpoint = officialUrl;
+    hooksRef.lastEndpointAssertAt = Date.now() - 3000;
+    await client.sendUserCascadeMessage({
+      cascadeId: cid,
+      cascadeConfig: {plannerConfig: {planModel: 1427, planExecuteConfig: {executionModel: extEnum}}},
+    });
+    assert.equal(lsEndpoint, proxy.url);
+
+    // 6. Negative control: once idle & parked, client.getAuthStatus does NOT unpark or call setCloudCodeURL(proxy.url):
+    reduxState.trajectorySummaries.summaries[cid] = {status: 1, notFullyIdle: false, hasActivity: false, waitingSteps: []};
+    hooksRef.lastExternalSendAt = Date.now() - 10000;
+    assert.equal(await hooksRef.parkIfIdle(), true);
+    assert.equal(lsEndpoint, officialUrl);
+    setUrlCalls.length = 0;
+    const idleAuth = await client.getAuthStatus({probe: false});
+    assert.deepEqual(idleAuth, {authenticated: true, probe: false});
+    assert.deepEqual(setUrlCalls, []);
+
+    // 7. Dispose cleanly unwraps getAuthStatus:
+    hooksRef.dispose();
+    assert.equal(client.getAuthStatus, origGetAuthStatus);
+  } finally {
+    await proxy.close();
+    await close(officialServer);
+  }
+});
+
+test('2.40.0 per-conversation orchestratorByConversation override, array startingConversations/forkingCascadeIds, pendingWorking, externalSummaries, sendAgentMessage and selfAssignLicense work with positive and negative controls', async () => {
+  const saved = saveProvider(
+    {name: 'ConvOverrideRelay', baseUrl: 'https://relay.example.com/v1', apiKey: 'sk-conv'},
+    {encrypt: s => `enc:${s}`},
+  );
+  const pid = saved.providers[0].id;
+  const selectedState = selectModels([
+    {
+      providerId: pid,
+      model: 'gpt-6.1-sol',
+      maxInputTokens: 400000,
+      maxOutputTokens: 128000,
+      maxTokensMode: 'completion',
+      allowOrchestratorExecutor: true,
+      allowOrchestratorPlanner: true,
+    },
+  ]);
+  const model = selectedState.selected[0];
+  const extId = idFor(model);
+  const cat = injectCatalogue(
+    {
+      models: {
+        'gemini-4-carbon-high': {displayName: 'Gemini 4 Carbon (High)', model: 'MODEL_PLACEHOLDER_M427'},
+        'gemini-4-hydrogen-high': {displayName: 'Gemini 4 Hydrogen (High)', model: 'MODEL_PLACEHOLDER_M525'},
+        'gemini-pro-orchestrator': {displayName: 'Orchestrator', model: 'MODEL_PLACEHOLDER_M667'},
+      },
+      agentModelSorts: [],
+    },
+    [model],
+  );
+  const extEnum = Number(/^MODEL_PLACEHOLDER_M(\d+)$/.exec(cat.models[extId].model)[1]) + 1000;
+  const sessions = new NativeSessions({persist: false});
+  sessions.setCatalogue(cat, {externalIds: [extId]});
+
+  const officialUrl = 'https://daily-cloudcode-pa.googleapis.com';
+  const nativeUrl = 'http://127.0.0.1:29999/native/testprefix';
+  let lsEndpoint = officialUrl;
+  let globalPlanPref = 1427; // Official Carbon
+  let globalExecPref = 1525; // Official Hydrogen
+
+  const convExtPlanCid = 'conv-ext-plan-1111-2222-333333333333';
+  const convOffPlanCid = 'conv-off-plan-4444-5555-666666666666';
+  const subExtChildCid = 'sub-ext-child-7777-8888-999999999999';
+
+  const reduxState = {
+    trajectorySummaries: {
+      summaries: {},
+      externalSummaries: {},
+      pendingWorking: {},
+    },
+    conversation: {
+      startingConversations: [],
+      forkingCascadeIds: [],
+    },
+    modelSelection: {
+      byConversation: {
+        [convExtPlanCid]: {model: 1667},
+        [convOffPlanCid]: {model: 1667},
+      },
+      orchestratorByConversation: {
+        [convExtPlanCid]: extEnum,
+      },
+    },
+  };
+
+  const agentMessages = [];
+  const origSelfAssign = async req => {
+    lsEndpoint = officialUrl;
+    return {assigned: true, tier: req?.tier || 'ultra'};
+  };
+  const origSendAgentMsg = async req => {
+    agentMessages.push(req.recipient);
+    return {delivered: true};
+  };
+
+  const client = {
+    setCloudCodeURL: async ({url}) => {
+      lsEndpoint = url;
+    },
+    getCascadeModelConfigData: async () => ({clientModelConfigs: [{modelId:extId,modelOrAlias:{choice:{value:extEnum}}}]}),
+    sendUserCascadeMessage: async () => ({ok: true}),
+    handleCascadeUserInteraction: async () => ({ok: true}),
+    sendAgentMessage: origSendAgentMsg,
+    selfAssignLicense: origSelfAssign,
+  };
+
+  const pins = [];
+  const transport = testTransport(nativeUrl, officialUrl);
+  const host = {
+    fetch: async (url, req) => {
+      if (url.endsWith('/health')) return new Response('{}');
+      if (url.includes('/api/native-transport-')) return transport(url,req);
+      if (url.endsWith('/api/native-can-park')) {
+        const idle = !host.__agyNativeModelHooks?.hasRunningExternalCascade?.();
+        return new Response(JSON.stringify({canPark: idle}), {status: 200});
+      }
+      const body = JSON.parse(req.body);
+      pins.push(body);
+      return new Response(JSON.stringify(sessions.pin(body)), {status: 200});
+    },
+  };
+
+  installNativeRequestHooks(host, client, {
+    config: {
+      clientModelConfigs: [
+        {modelId: 'gemini-4-carbon-high', label: 'Gemini 4 Carbon (High)', modelOrAlias: {choice: {value: 1427}}},
+        {modelId: 'gemini-4-hydrogen-high', label: 'Gemini 4 Hydrogen (High)', modelOrAlias: {choice: {value: 1525}}},
+        {modelId: 'gemini-pro-orchestrator', label: 'Orchestrator', modelOrAlias: {choice: {value: 1667}}},
+        {modelId: extId, label: 'gpt-6.1-sol', modelOrAlias: {choice: {value: extEnum}}},
+      ],
+    },
+    externalIds: [extId],
+    executorIds: [extId],
+    plannerIds: [extId],
+    externalSessionHashes: [],
+    managerUrl: 'http://127.0.0.1:19993',
+    managerToken: 'tok',
+    nativeUrl,
+    officialUrl,
+    parked: true,
+    store: {getState: () => reduxState},
+    prefsProvider: {
+      getState: () => ({
+        getPrefValue: k => (k === 'orchestratorModel' ? globalPlanPref : k === 'orchestratorExecutorModel' ? globalExecPref : 0),
+      }),
+    },
+  });
+  const hooks = host.__agyNativeModelHooks;
+
+  // 1. Positive control: Global prefs are BOTH Official (Carbon + Hydrogen), but chat popup set orchestratorByConversation[convExtPlanCid] = extEnum.
+  //    Resuming via 2.40.0 sendAgentMessage({recipient}) must activate nativeUrl and pin convExtPlanCid to extId!
+  const resolvedExt = hooks.resolveExternalCascade(convExtPlanCid);
+  assert.equal(resolvedExt.external, true);
+  assert.equal(resolvedExt.model?.id, extId);
+  await client.sendAgentMessage({recipient: convExtPlanCid, content: 'Resume after plugin card'});
+  assert.equal(lsEndpoint, nativeUrl);
+  assert.deepEqual(agentMessages, [convExtPlanCid]);
+  assert.equal(pins.at(-1)?.cascadeId, convExtPlanCid);
+  assert.equal(pins.at(-1)?.modelId, extId);
+
+  // 2. Positive control: selfAssignLicense returns without blocking while marking endpointStale and healing clobber in background:
+  const lic = await client.selfAssignLicense({tier: 'pro'});
+  assert.deepEqual(lic, {assigned: true, tier: 'pro'});
+  await hooks.reassertNativeEndpoint();
+  assert.equal(lsEndpoint, nativeUrl);
+
+  // 3. Positive controls for 2.40.0 array startingConversations, forkingCascadeIds, pendingWorking, and externalSummaries blocking premature park:
+  hooks.lastExternalSendAt = Date.now() - 20000;
+  reduxState.conversation.startingConversations = [convExtPlanCid];
+  assert.equal(await hooks.parkIfIdle(), false, 'array startingConversations must block premature park');
+  reduxState.conversation.startingConversations = [];
+
+  reduxState.conversation.forkingCascadeIds = [{cascadeId: convExtPlanCid}];
+  assert.equal(await hooks.parkIfIdle(), false, 'array forkingCascadeIds must block premature park');
+  reduxState.conversation.forkingCascadeIds = [];
+
+  reduxState.trajectorySummaries.pendingWorking = {[convExtPlanCid]: true};
+  assert.equal(await hooks.parkIfIdle(), false, 'pendingWorking optimistic turn must block premature park');
+  reduxState.trajectorySummaries.pendingWorking = {};
+
+  reduxState.trajectorySummaries.externalSummaries = {
+    [subExtChildCid]: {
+      status: 2,
+      notFullyIdle: true,
+      trajectoryMetadata: {parentConversationId: convExtPlanCid},
+    },
+  };
+  assert.equal(await hooks.parkIfIdle(), false, 'active child in externalSummaries must block premature park');
+  reduxState.trajectorySummaries.externalSummaries = {};
+
+  // Now completely idle -> parks to officialUrl:
+  assert.equal(await hooks.parkIfIdle(), true);
+  assert.equal(lsEndpoint, officialUrl);
+
+  // 4. Negative control: Global orchestratorModel is External (extEnum) + Global Executor is Official (1525),
+  //    while chat popup explicitly overrode convOffPlanCid to Official Carbon (1427) in orchestratorByConversation!
+  globalPlanPref = extEnum;
+  globalExecPref = 1525;
+  reduxState.modelSelection.orchestratorByConversation[convOffPlanCid] = 1427;
+  assert.equal(hooks.resolveExternalCascade(convOffPlanCid).external, false);
+  // Array startingConversations with Official-overridden conversation must NOT count as running external:
+  reduxState.conversation.startingConversations = [convOffPlanCid];
+  assert.equal(hooks.hasRunningExternalCascade(), false);
+  reduxState.conversation.startingConversations = [];
+  // sendAgentMessage on convOffPlanCid stays parked on officialUrl:
+  await client.sendAgentMessage({recipient: convOffPlanCid, content: 'Official auto-resume'});
+  assert.equal(lsEndpoint, officialUrl);
+
+  // 5. Clean dispose unwraps both sendAgentMessage and selfAssignLicense:
+  hooks.dispose();
+  assert.equal(client.sendAgentMessage, origSendAgentMsg);
+  assert.equal(client.selfAssignLicense, origSelfAssign);
 });

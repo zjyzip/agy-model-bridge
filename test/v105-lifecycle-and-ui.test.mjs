@@ -1,4 +1,5 @@
 import test from 'node:test';
+import {testTransport} from './helpers/transport.mjs';
 import assert from 'node:assert/strict';
 import {readFileSync, mkdtempSync, rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
@@ -35,7 +36,7 @@ function makeHarness({externalSessionHashes = [], reduxState = null, failGetConf
     getCascadeModelConfigData: async () => {
       events.push('rawGetConfig');
       if (failGetConfig) throw new Error('synthetic getConfig failure');
-      return {clientModelConfigs: [{modelId: 'official', modelOrAlias: {choice: {value: 1400}}}]};
+      return {clientModelConfigs: [{modelId: 'official', modelOrAlias: {choice: {value: 1400}}}, {modelId: extId, modelOrAlias: {choice: {value: 2201}}}]};
     },
     startCascade: async payload => {
       events.push(`start:${payload.cascadeId || 'new'}`);
@@ -81,11 +82,11 @@ function makeHarness({externalSessionHashes = [], reduxState = null, failGetConf
   };
 
   const client = {...rawMethods};
+  const transport = testTransport(nativeUrl, officialUrl);
   const host = {
     fetch: async (url, req) => {
       if(url.endsWith('/health'))return new Response('{}');
-      if(url.endsWith('/api/native-transport-begin'))return new Response('{"lease":"synthetic"}');
-      if(url.endsWith('/api/native-transport-end'))return new Response('{}');
+      if(url.includes('/api/native-transport-'))return transport(url,req);
       if (url.endsWith('/api/native-can-park')) {
         events.push('checkCanPark');
         return new Response(JSON.stringify({canPark: canParkDaemon}), {status: 200});

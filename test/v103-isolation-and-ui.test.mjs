@@ -1,4 +1,5 @@
 import test from 'node:test';
+import {testTransport} from './helpers/transport.mjs';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import {createServer, request} from 'node:http';
@@ -16,7 +17,7 @@ const {
   installNativeModelKeeper,
 } = await import('../lib/native-model-state.mjs');
 const {refreshNativeModelEndpoint} = await import('../lib/native-model-refresh.mjs');
-const {installNativeRequestHooks} = await import('../lib/native-request-hooks.mjs');
+const {installNativeRequestHooks, HOOK_VERSION} = await import('../lib/native-request-hooks.mjs');
 const {startNativeProxy, OFFICIAL_ORIGINS} = await import('../lib/native-proxy.mjs');
 const {NativeSessions, sessionHash} = await import('../lib/native-sessions.mjs');
 const {injectCatalogue, idFor} = await import('../lib/native-protocol.mjs');
@@ -246,7 +247,7 @@ test('installNativeRequestHooks v6 handles Coordinator/side-question inherited t
     },
     getCascadeModelConfigData: async () => {
       events.push('rawGetConfig');
-      return {clientModelConfigs: [{modelId: 'official', modelOrAlias: {choice: {value: 1400}}}]};
+      return {clientModelConfigs: [{modelId: 'official', modelOrAlias: {choice: {value: 1400}}}, {modelId: extId, modelOrAlias: {choice: {value: 2201}}}]};
     },
     startCascade: async payload => {
       events.push(`start:${payload.cascadeId || 'new'}`);
@@ -258,11 +259,11 @@ test('installNativeRequestHooks v6 handles Coordinator/side-question inherited t
     },
   };
 
+  const transport = testTransport(nativeUrl, officialUrl);
   const host = {
     fetch: async (url, req) => {
       if(url.endsWith('/health'))return new Response('{}');
-      if(url.endsWith('/api/native-transport-begin'))return new Response('{"lease":"synthetic"}');
-      if(url.endsWith('/api/native-transport-end'))return new Response('{}');
+      if(url.includes('/api/native-transport-'))return transport(url,req);
       if (url.endsWith('/api/native-can-park')) {
         events.push('checkCanPark');
         if (canParkGate) await canParkGate;
@@ -294,7 +295,7 @@ test('installNativeRequestHooks v6 handles Coordinator/side-question inherited t
     store: {getState: () => reduxState},
   });
 
-  assert.equal(host.__agyNativeModelHooks.version, 10);
+  assert.equal(host.__agyNativeModelHooks.version, HOOK_VERSION);
   assert.equal(host.__agyNativeModelHooks.activeEndpoint, officialUrl);
 
   // 1. Official turn (and official Coordinator turn omitting planModel) makes ZERO setCloudCodeURL calls:
@@ -499,8 +500,8 @@ test('startNativeProxy supports /v1main endpoints, streams non-generate official
 });
 
 test('UI bundle syntax, DOM ID bindings, formatTokens decimal/binary precision, and sidebar v6 floating window script are valid', () => {
-  assert.equal(BRIDGE_VERSION, '1.4.5');
-  assert.equal(desiredBridgeVersion(), '1.4.5');
+  assert.equal(BRIDGE_VERSION, '1.4.6');
+  assert.equal(desiredBridgeVersion(), '1.4.6');
   assert.equal(compareVersions('1.4.0', '1.3.2'), 1);
   assert.equal(compareVersions('1.4.0', '1.4.0'), 0);
   assert.equal(compareVersions('1.0.2', '1.0.10'), -1);

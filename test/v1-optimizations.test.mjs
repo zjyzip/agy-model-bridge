@@ -1,4 +1,5 @@
 import test from 'node:test';
+import {testTransport} from './helpers/transport.mjs';
 import assert from 'node:assert/strict';
 import {createServer} from 'node:http';
 import {mkdtempSync,rmSync} from 'node:fs';
@@ -364,11 +365,11 @@ test('request hooks preserve externalSessions across reinstalls and handle objec
     sendUserCascadeMessage: async () => ({ok: true}),
     setCloudCodeURL: async () => {},
   };
+  const transport = testTransport('http://127.0.0.1:2/native/abc');
   const host = {
     fetch: async (_url, req) => {
       if(_url.endsWith('/health'))return new Response('{}');
-      if(_url.endsWith('/api/native-transport-begin'))return new Response('{"lease":"synthetic"}');
-      if(_url.endsWith('/api/native-transport-end'))return new Response('{}');
+      if(_url.includes('/api/native-transport-'))return transport(_url,req);
       const b = JSON.parse(req.body);
       pins.push(b);
       const isExt = b.modelEnum === 2201;

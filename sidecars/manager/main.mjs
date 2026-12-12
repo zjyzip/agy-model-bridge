@@ -14,6 +14,7 @@ import {
   removeNativeEndpoint,
   installNativeHooks,
   inspectNative,
+  reassertNativeEndpoints,
   resolveOfficialEndpoint,
   resolveRoleModelIds,
 } from '../../lib/native-host.mjs';
@@ -109,7 +110,7 @@ if (isMainModule) {
     let busy = false;
     const transportLeases=new Map();
     let sharedEndpoint=resolveOfficialEndpoint();
-    const activeLeases=()=>{for(const [key,deadline] of transportLeases)if(deadline<Date.now())transportLeases.delete(key);return transportLeases.size;};
+    const activeLeases=()=>{for(const [key,deadline] of transportLeases)if(deadline<=Date.now())transportLeases.delete(key);return transportLeases.size;};
     let managerUrl = '';
     let nextAutoRetryAt = 0, autoRetryDelayMs = 0;
     const resetAutoRetry = () => { nextAutoRetryAt = 0; autoRetryDelayMs = 0; };
@@ -130,11 +131,87 @@ if (isMainModule) {
       records.push(r);
       if (records.length > 50) records.shift();
     };
-    const proxy = await startNativeProxy({sessions, onRecord: record, upstream: officialEndpoint});
-    const warnings=()=>[...sessions.warnings,usageLedger.warning,sessions.persistenceError,usageLedger.persistenceError,signaturePersistenceWarning()].filter(Boolean);
+    let reassertTimer = null, reasserting = false, reassertPending = false, reassertFollowUps = 0, reassertEpoch = 0, reassertInFlight = Promise.resolve();
+    const cancelEndpointReassert = async () => {
+      reassertEpoch++;
+      reassertPending = false;
+      reassertFollowUps = 0;
+      if (reassertTimer) { clearTimeout(reassertTimer); reassertTimer = null; }
+      await reassertInFlight.catch(() => {});
+    };
+    const resumeEndpointChecks = () => {
+      if (!busy && !reasserting && reassertPending && preferences().enabled && nativeState.attached) {
+        reassertPending = false;
+        if (!reassertTimer) scheduleEndpointReassert();
+      }
+    };
+    const scheduleEndpointReassert = () => {
+      if (reasserting || busy) reassertPending = true;
+      if (reassertTimer) clearTimeout(reassertTimer);
+      const scheduledEpoch = reassertEpoch;
+      reassertTimer = setTimeout(async () => {
+        reassertTimer = null;
+        if (scheduledEpoch !== reassertEpoch || !preferences().enabled || !nativeState.attached) return;
+        if (reasserting || busy) {
+          reassertPending = true;
+          return;
+        }
+        reassertPending = false;
+        reasserting = true;
+        const runPromise = (async () => {
+          const seqBefore = proxy.clobberSeq();
+          try {
+            const result = await reassertNativeEndpoints();
+            const confirmed = typeof result === 'number' ? result : result.confirmed;
+            if (scheduledEpoch !== reassertEpoch || busy || !preferences().enabled || !nativeState.attached) return;
+            if (result.failed || result.unconfirmed) {
+              nativeState = {...nativeState, maintenanceWarning: '部分窗口的端点或目录尚未确认'};
+              reassertPending = true;
+            } else if (confirmed > 0 && proxy.acknowledgeClobber(seqBefore)) {
+              sharedEndpoint = proxy.url;
+              nativeState = {...nativeState, parkedOfficial: false, maintenanceWarning: ''};
+            }
+          } catch {
+            if (scheduledEpoch === reassertEpoch) {
+              nativeState = {...nativeState, maintenanceWarning: '端点核验未完成'};
+              reassertPending = true;
+            }
+          } finally {
+            reasserting = false;
+            if (
+              reassertPending &&
+              scheduledEpoch === reassertEpoch &&
+              preferences().enabled &&
+              nativeState.attached
+            ) {
+              reassertPending = false;
+              if (reassertFollowUps < 2) {
+                reassertFollowUps++;
+                if (!reassertTimer) scheduleEndpointReassert();
+              } else if (reassertTimer) {
+                clearTimeout(reassertTimer);
+                reassertTimer = null;
+              }
+            } else if (!reassertPending && !reassertTimer) {
+              reassertFollowUps = 0;
+            }
+          }
+        })();
+        reassertInFlight = runPromise;
+        await runPromise;
+      }, 45);
+      reassertTimer.unref?.();
+    };
+    const proxy = await startNativeProxy({
+      sessions,
+      onRecord: record,
+      onAuthEndpointClobber: scheduleEndpointReassert,
+      upstream: officialEndpoint,
+    });
+    const warnings=()=>[...sessions.warnings,usageLedger.warning,sessions.persistenceError,usageLedger.persistenceError,signaturePersistenceWarning(),nativeState.maintenanceWarning].filter(Boolean);
     const renderersIdle=async()=>{
       try{
-        const pages=await targets();if(!pages.length)return false;
+        const pages=await targets({strict:true});if(!pages.length)return false;
         const states=await Promise.all(pages.map(page=>cdpEval(page,`Boolean(window.__agyNativeModelHooks?.hasRunningExternalCascade?.())`)));
         return states.every(active=>active===false);
       }catch{return false;}
@@ -147,6 +224,8 @@ if (isMainModule) {
       if (!selected.length) return detach();
       busy = true;
       let endpointApplied = false;
+      await cancelEndpointReassert();
+      const applySeq = proxy.clobberSeq();
       try {
         const {externalIds: expectedIds, executorIds, plannerIds} = resolveRoleModelIds(selected);
         const allowPark = proxy.activeExternalStreams() === 0 && Date.now() - proxy.lastExternalAt() > 2000;
@@ -174,16 +253,21 @@ if (isMainModule) {
           externalSessionHashes: sessions.externalHashes(),
           allowPark,
         });
+        if (hookRes.length !== result.pages.length) throw new Error('挂载期间窗口发生变化，请重新同步');
+        // On restart the hydrated store can reveal an already running cascade.
+        // Never call back into a write RPC from inside the busy apply transaction.
+        if (hookRes.some(h => h.needsActivation)) reassertPending = true;
         nativeState = {
           enabled: true,
           attached: true,
-          parkedOfficial: hookRes.every(h => !h?.activeEndpoint || h.activeEndpoint === officialEndpoint),
+          parkedOfficial: hookRes.every(h => h.activeEndpoint === officialEndpoint),
           officialEndpoint,
           modelCount: result.pages[0]?.imported?.length || 0,
           error: '',
           pages: result.pages.map(p => ({origin: p.origin, modelCount: p.modelCount, imported: p.imported, compatibility: p.compatibility})),
         };
         atomicJson(join(root, 'native-settings.json'), {enabled: true});
+        proxy.acknowledgeClobber(applySeq);
         resetAutoRetry();
         return nativeState;
       } catch (e) {
@@ -197,6 +281,7 @@ if (isMainModule) {
         throw e;
       } finally {
         busy = false;
+        resumeEndpointChecks();
       }
     }
 
@@ -204,8 +289,10 @@ if (isMainModule) {
       if (busy) throw new Error('模型连接正在更新');
       if(activeLeases()||proxy.activeExternalStreams()>0)throw new Error('第三方请求仍活动，暂未暂停');
       busy = true;
+      await cancelEndpointReassert();
       try {
         await removeNativeEndpoint({officialEndpoint});
+        proxy.acknowledgeClobber(proxy.clobberSeq());
         nativeState = {enabled: false, attached: false, parkedOfficial: true, officialEndpoint, modelCount: 0, error: '', pages: []};
         sharedEndpoint=officialEndpoint;
         atomicJson(join(root, 'native-settings.json'), {enabled: false});
@@ -213,6 +300,7 @@ if (isMainModule) {
         return nativeState;
       } finally {
         busy = false;
+        resumeEndpointChecks();
       }
     }
 
@@ -302,15 +390,50 @@ if (isMainModule) {
             break;
           case 'native-transport-begin': {
             const deadline=Date.now()+2500;
-            while(!busy&&activeLeases()&&Date.now()<deadline)await wait(25);
-            if(busy||activeLeases())return json(res,409,{error:'模型通道正在更新，请稍后发送'});
-            const lease=randomBytes(16).toString('hex');transportLeases.set(lease,Date.now()+30000);out={lease,activeEndpoint:sharedEndpoint};break;
+            while(!busy && (activeLeases() || proxy.writeInProgress()) && Date.now()<deadline) await wait(25);
+            if(busy || activeLeases() || proxy.writeInProgress())return json(res,409,{error:'模型通道正在更新，请稍后发送'});
+            const lease = randomBytes(16).toString('hex');
+            transportLeases.set(lease, Date.now()+30000);
+            out = {lease, activeEndpoint:sharedEndpoint, endpointStale:proxy.hasPendingClobber(), clobberSeq:proxy.clobberSeq()};
+            break;
           }
           case 'native-transport-renew':
-            if(transportLeases.has(data.lease))transportLeases.set(data.lease,Date.now()+30000);out={renewed:transportLeases.has(data.lease)};break;
+            activeLeases();
+            if (transportLeases.has(data.lease)) transportLeases.set(data.lease, Date.now() + 30000);
+            out = {renewed: transportLeases.has(data.lease)};
+            break;
+          case 'native-transport-write-begin':
+            activeLeases();
+            if (busy || (data.lease ? !transportLeases.has(data.lease) : transportLeases.size > 0)) {
+              throw new Error('模型通道正在更新，无法确认端点写入');
+            }
+            out = proxy.beginEndpointWrite();
+            break;
+          case 'native-transport-write-end': {
+            const closed = proxy.endEndpointWrite(data.writeId, data.success === true);
+            if (closed && data.success === true) sharedEndpoint = proxy.url;
+            out = {closed, clobberSeq:proxy.clobberSeq()};
+            break;
+          }
+          case 'native-transport-check': {
+            activeLeases();
+            const valid = !busy && transportLeases.has(data.lease) && !proxy.writeInProgress();
+            const seq = proxy.clobberSeq();
+            if (valid && data.confirmedSeq === seq && proxy.acknowledgeClobber(seq)) {
+              sharedEndpoint = proxy.url;
+              if (reassertTimer) { clearTimeout(reassertTimer); reassertTimer = null; }
+            }
+            out = {valid, clobberSeq: seq, endpointStale: proxy.hasPendingClobber(), activeEndpoint: sharedEndpoint};
+            break;
+          }
           case 'native-transport-end':
-            if(transportLeases.has(data.lease)&&[officialEndpoint,proxy.url].includes(data.activeEndpoint))sharedEndpoint=data.activeEndpoint;
-            transportLeases.delete(data.lease);out={released:true};break;
+            activeLeases();
+            if (transportLeases.has(data.lease) && [officialEndpoint, proxy.url].includes(data.activeEndpoint)) {
+              sharedEndpoint = data.activeEndpoint;
+            }
+            transportLeases.delete(data.lease);
+            out = {released:true};
+            break;
           case 'native-can-park':
             out = {
               canPark: !busy&&activeLeases()<=1&&proxy.activeExternalStreams() === 0 && Date.now() - proxy.lastExternalAt() > 1500 && await renderersIdle(),
@@ -403,7 +526,7 @@ if (isMainModule) {
           } else {
             nativeState = {
               ...nativeState,
-              parkedOfficial: inspection.every(p => !p.activeEndpoint || p.activeEndpoint === officialEndpoint),
+              parkedOfficial: inspection.every(p => p.activeEndpoint === officialEndpoint),
             };
           }
           resetAutoRetry();
@@ -433,12 +556,22 @@ if (isMainModule) {
     async function stop() {
       if (stopping) return;
       stopping = true;
-      clearInterval(timer);
-      if (nativeState.enabled || nativeState.attached) {
-        try {
-          await removeNativeEndpoint({officialEndpoint});
-        } catch {}
+      try {
+        if (nativeState.enabled || nativeState.attached) {
+          if (busy || activeLeases() || proxy.activeExternalStreams()) throw new Error('模型通道仍活动');
+          busy = true;
+          try {
+            await cancelEndpointReassert();
+            await removeNativeEndpoint({officialEndpoint});
+          } finally { busy = false; }
+        } else await cancelEndpointReassert();
+      } catch (error) {
+        stopping = false;
+        nativeState = {...nativeState, maintenanceWarning: '停止时官方连接未确认，已保留服务：' + error.message};
+        resumeEndpointChecks();
+        return;
       }
+      clearInterval(timer);
       await proxy.close();
       usageLedger.flushSync();await flushNativeSignatures();
       server.closeAllConnections();
