@@ -731,9 +731,9 @@ test('2.40.0 AntigravityHubAuthProvider silent UpdateEndpointURL clobber is heal
     assert.equal(clobberNotifications, 1, 'auth-triggered write also consumes only its own echo');
     assert.equal(lsEndpoint, proxy.url);
 
-    // 5. Out-of-band drift after >= 2500ms is also healed by activateNative() on next user send:
+    // 5. Out-of-band drift after the 60s reuse window is also healed by activateNative() on next user send:
     lsEndpoint = officialUrl;
-    hooksRef.lastEndpointAssertAt = Date.now() - 3000;
+    hooksRef.lastEndpointAssertAt = Date.now() - 61000;
     await client.sendUserCascadeMessage({
       cascadeId: cid,
       cascadeConfig: {plannerConfig: {planModel: 1427, planExecuteConfig: {executionModel: extEnum}}},

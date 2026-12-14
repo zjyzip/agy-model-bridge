@@ -122,6 +122,7 @@ html[data-theme="light"] body{
   to{opacity:1;transform:translateY(0) scale(1)}
 }
 
+html{scrollbar-gutter:stable}
 html,body{
   margin:0!important;
   padding:0!important;
@@ -143,12 +144,14 @@ main{
   display:flex;
   flex-direction:column;
   gap:12px;
-  transform-origin:50% 18%;
-  transition:transform 230ms var(--mb-ease-spring),opacity 230ms var(--mb-ease-spring);
+  transform-origin:50% 22%;
+  transition:transform 180ms var(--mb-ease-spring);
+}
+html:has(body.has-modal-depth),body.has-modal-depth{
+  overflow:hidden;
 }
 body.has-modal-depth > main{
   transform:scale(.982);
-  opacity:.74;
 }
 
 html[data-embed="1"] main{
@@ -710,15 +713,15 @@ select:focus,input[type="text"]:focus,input[type="url"]:focus,input[type="passwo
   border:1px solid var(--mb-stroke-soft);
   border-radius:9.5px;
   padding:12px;
-  transition:border-color 160ms var(--mb-ease-spring),background-color 160ms var(--mb-ease-spring),box-shadow 160ms var(--mb-ease-spring);
+  transition:border-color 160ms var(--mb-ease-spring),background-color 160ms var(--mb-ease-spring);
   display:flex;
   flex-direction:column;
   gap:5px;
-  will-change:transform;
 }
-.model-exit-ghost{position:absolute;pointer-events:none;z-index:0;margin:0}
+.model-exit-ghost{position:absolute;pointer-events:none;z-index:0;margin:0;will-change:transform,opacity}
 .model-card.is-moving{
   z-index:5;
+  will-change:transform;
   border-color:var(--mb-stroke-strong);
   box-shadow:var(--mb-shadow-toast);
 }
@@ -878,13 +881,18 @@ select:focus,input[type="text"]:focus,input[type="url"]:focus,input[type="passwo
 .modal{
   width:min(520px,calc(100vw - 24px));
   max-height:min(88vh,660px);
-  overflow:hidden;
+  overflow:clip;
+  contain:layout paint;
+  isolation:isolate;
+  transform:translate3d(0,0,0);
+  will-change:transform,opacity;
+  overscroll-behavior:contain;
   color:var(--mb-text);
   background:var(--mb-surface);
   border:1px solid var(--mb-stroke-strong);
   border-radius:14px;
   padding:0;
-  box-shadow:0 24px 64px rgba(0,0,0,.55);
+  box-shadow:0 16px 40px rgba(0,0,0,.48);
 }
 
 .modal.compact{width:min(390px,calc(100vw - 24px))}
@@ -931,9 +939,13 @@ select:focus,input[type="text"]:focus,input[type="url"]:focus,input[type="passwo
 }
 
 .modal-body{
+  position:relative;
   flex:1 1 auto;
   min-height:0;
   overflow-y:auto;
+  overscroll-behavior:contain;
+  contain:layout paint;
+  transform:translateZ(0);
   padding:16px;
   display:flex;
   flex-direction:column;
@@ -989,7 +1001,7 @@ select:focus,input[type="text"]:focus,input[type="url"]:focus,input[type="passwo
   border:1px solid var(--mb-stroke);
   border-radius:10px;
   background:var(--mb-surface-2);
-  overflow:hidden;
+  overflow:clip;
 }
 
 .setting-row{
@@ -1094,7 +1106,7 @@ select:focus,input[type="text"]:focus,input[type="url"]:focus,input[type="passwo
   border:1px solid var(--mb-stroke);
   border-radius:10px;
   background:var(--mb-surface-2);
-  overflow:hidden;
+  overflow:clip;
 }
 
 .adv-drawer summary{
@@ -1308,7 +1320,7 @@ html.is-theme-switching *,html.is-theme-switching *::before,html.is-theme-switch
         <span id="headerDot" class="dot paused"></span>
         <span id="connectionSummary">读取状态…</span>
       </button>
-      <span class="ver-pill" id="versionBadge">v1.4.6</span>
+      <span class="ver-pill" id="versionBadge">v1.4.7</span>
     </div>
 
     <div class="hero-right">

@@ -177,7 +177,8 @@ test('sliding tab capsule, reduced-motion guard, resize exemption, drawer push a
   assert.equal(api.isClosing(), true);
   const closeAnim = animLog.at(-1);
   assert.equal(closeAnim.el, modelDialog);
-  assert.equal(closeAnim.options.duration, 185);
+  assert.equal(closeAnim.options.duration, 145);
+  assert.equal('borderRadius' in closeAnim.keyframes[0], false, 'modal WAAPI must stay purely on GPU compositor');
   assert.match(closeAnim.keyframes[1].transform, /translate3d\(/);
   closeAnim.onfinish();
   assert.equal(modelDialog.open, false);
@@ -319,17 +320,17 @@ test('anchored dialogs preserve stacked depth, focus and async confirmation sess
   const api = runInNewContext(engineSource() + confirmSource + ';({openAnchoredDialog, closeAnchoredDialog, closeModelDialog, askConfirm, rectTransform, isDialogClosing})', sandbox);
   const lastDialogAnim = () => animations.filter(a => a.el === dialog).at(-1);
   api.openAnchoredDialog(dialog, anchor);
-  assert.equal(lastDialogAnim().options.duration, 185);
-  assert.equal(lastDialogAnim().keyframes[0].borderRadius, '6.5px');
-  assert.equal(lastDialogAnim().keyframes[1].borderRadius, '14px');
+  assert.equal(lastDialogAnim().options.duration, 165);
+  assert.equal('borderRadius' in lastDialogAnim().keyframes[0], false, 'anchored dialog WAAPI must not animate non-composited borderRadius');
+  assert.equal('borderRadius' in lastDialogAnim().keyframes[1], false);
   const scale = /scale\(([^,]+), ([^)]+)/.exec(lastDialogAnim().keyframes[0].transform);
-  assert.ok(Math.abs(Number(scale[1]) - 64 / 690) < 1e-10);
-  assert.ok(Math.abs(Number(scale[2]) - 24 / 520) < 1e-10);
+  assert.equal(Number(scale[1]), 0.95);
+  assert.equal(Number(scale[2]), 0.95);
   api.closeAnchoredDialog(dialog, '', {immediate: true});
   assert.equal(doc.activeElement, anchor);
   await Promise.resolve();
   api.openAnchoredDialog(dialog, anchor, {keyboard: true});
-  assert.equal(lastDialogAnim().options.duration, 140);
+  assert.equal(lastDialogAnim().options.duration, 130);
   node('modelDialog').open = true;
   api.closeAnchoredDialog(dialog);
   assert.equal(doc.body.classList.contains('has-modal-depth'), true);
@@ -427,7 +428,7 @@ test('host floating shell uses anchored reversible transforms, composes drag off
   const {sidebarScript} = await import('../lib/sidebar.mjs');
   const source = sidebarScript('http://127.0.0.1:50000/?token=abc');
   assert.doesNotMatch(source, /transition:(?:width|height)/);
-  assert.match(source, /version:6/); assert.match(source, /motion:1/);
+  assert.match(source, /version:6/); assert.match(source, /motion:2/);
   const h = motionHarness(), {doc, Node, sandbox, animations} = h;
   const nav = new Node(); nav.dataset.testid = 'sidebar-navigation-items'; doc.body.append(nav);
   runInNewContext(source, sandbox);
@@ -450,8 +451,9 @@ test('host floating shell uses anchored reversible transforms, composes drag off
   const header = shell.querySelector('header'), sizeBtn = shell.querySelector('[data-bridge-size]');
   assert.equal(backdrop.dataset.open, 'true');
   const openAnim = state.shellAnim;
-  assert.equal(openAnim.options.duration, 225);
-  assert.match(openAnim.keyframes[0].transform, /scale\(0\.243/);
+  assert.equal(openAnim.options.duration, 175);
+  assert.equal('borderRadius' in openAnim.keyframes[0], false, 'host floating shell must not animate non-composited borderRadius');
+  assert.match(openAnim.keyframes[0].transform, /scale\(0\.955,0\.955\)/);
   assert.equal(openAnim.keyframes[1].transform, 'translate3d(0px,0px,0) scale(1,1)');
   header.emit('pointerdown', {button: 0, clientX: 600, clientY: 200, pointerId: 1});
   assert.equal(openAnim.cancelled, true);
@@ -462,8 +464,8 @@ test('host floating shell uses anchored reversible transforms, composes drag off
   sizeBtn.click();
   assert.equal(state.expanded, true);
   assert.equal(shell.style.width, 'min(960px, calc(100vw - 40px))');
-  assert.equal(state.shellAnim.options.duration, 175);
-  assert.equal(state.shellAnim.keyframes[0].transform, `translate3d(80px,-40px,0) scale(${740 / 960},${620 / 740})`);
+  assert.equal(state.shellAnim.options.duration, 155);
+  assert.match(state.shellAnim.keyframes[0].transform, /^translate3d\(80px,-40px,0\) scale\(0\.955,0\.955\)$/);
   assert.equal(state.shellAnim.keyframes[1].transform, 'translate3d(0px,0px,0) scale(1,1)');
   state.shellAnim.finish();
   assert.equal(state.shellAnim, null, 'completed size animation releases its state');
@@ -490,7 +492,7 @@ test('host floating shell uses anchored reversible transforms, composes drag off
   assert.equal(backdrop.style.visibility, 'hidden'); assert.equal(doc.activeElement, trigger);
   h.reduce(true); animations.length = 0;
   trigger.click(); assert.equal(state.shellAnim, null);
-  assert.equal(state.backdropAnim.options.duration, 135);
+  assert.equal(state.backdropAnim.options.duration, 120);
   assert.ok(state.backdropAnim.keyframes.every(k => !('transform' in k)));
   animations.length = 0; sizeBtn.click(); assert.equal(animations.length, 0);
   state.keyHandler({key: 'Escape'}); state.backdropAnim.finish();
@@ -541,4 +543,28 @@ test('theme swaps commit atomic colors and inner Escape closes one modal layer b
   keydown({key: 'Escape', target: {closest: () => null}});
   assert.equal(posted.at(-1).type, 'bridge-request-close');
   assert.equal(prevented, 2);
+});
+
+test('modals isolate top-layer compositor scroll/clip nodes and reset stale scrollTop on open', () => {
+  const modalBlock = html.match(/\.modal\{[^}]+\}/)?.[0] || '';
+  const bodyBlock = html.match(/\.modal-body\{[^}]+\}/)?.[0] || '';
+  assert.match(modalBlock, /overflow:clip/);
+  assert.match(modalBlock, /contain:layout paint/);
+  assert.match(modalBlock, /transform:translate3d\(0,0,0\)/);
+  assert.match(modalBlock, /overscroll-behavior:contain/);
+  assert.match(bodyBlock, /overscroll-behavior:contain/);
+  assert.match(bodyBlock, /contain:layout paint/);
+  assert.match(html, /html:has\(body\.has-modal-depth\),body\.has-modal-depth\{\s*overflow:hidden;\s*\}/);
+
+  const h = motionHarness(), {doc, Node, sandbox} = h;
+  const dialog = doc.getElementById('confirmDialog');
+  const body = new Node();
+  body.className = 'modal-body';
+  body.scrollTop = 420;
+  dialog.scrollTop = 180;
+  dialog.append(body);
+  const api = runInNewContext(engineSource() + ';({openAnchoredDialog})', sandbox);
+  api.openAnchoredDialog(dialog);
+  assert.equal(dialog.scrollTop, 0);
+  assert.equal(body.scrollTop, 0);
 });

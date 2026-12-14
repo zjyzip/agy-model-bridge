@@ -106,6 +106,17 @@ function rectTransform(baseRect, targetRect) {
   return `translate3d(${dx}px, ${dy}px, 0) scale(${sx}, ${sy})`;
 }
 
+function anchoredModalTransform(baseRect, anchorRect, {scale = 0.95, pull = 0.2, maxDx = 48, maxDy = 38} = {}) {
+  if (!anchorRect || anchorRect.width <= 0 || baseRect.width <= 0) {
+    return `translate3d(0px, 8px, 0) scale(${scale}, ${scale})`;
+  }
+  const rawDx = anchorRect.left + anchorRect.width / 2 - (baseRect.left + baseRect.width / 2);
+  const rawDy = anchorRect.top + anchorRect.height / 2 - (baseRect.top + baseRect.height / 2);
+  const dx = Math.max(-maxDx, Math.min(maxDx, Math.round(rawDx * pull * 10) / 10));
+  const dy = Math.max(-maxDy, Math.min(maxDy, Math.round(rawDy * pull * 10) / 10));
+  return `translate3d(${dx}px, ${dy}px, 0) scale(${scale}, ${scale})`;
+}
+
 function ensureTabPill(tabsEl) {
   if (!tabsEl || typeof document.createElement !== 'function') return null;
   let pill = tabsEl.querySelector?.(':scope > .tab-pill');
@@ -249,7 +260,6 @@ function closeModelDialog({immediate = false, restoreFocus = true} = {}) {
     return;
   }
   const returnCard = findCardByKey(dialogOriginKey);
-  const body = dialog.querySelector?.('.modal-body'), foot = dialog.querySelector?.('.modal-foot');
   const finish = () => {
     dialogClosing = false;
     if (dialog.open) dialog.close();
@@ -257,21 +267,26 @@ function closeModelDialog({immediate = false, restoreFocus = true} = {}) {
     if (restoreFocus && returnCard?.isConnected) returnCard.focus?.({preventScroll: true});
   };
   if (immediate || typeof dialog.animate !== 'function') {
-    for (const part of [dialog, body, foot]) cancelMotion(part);
+    cancelMotion(dialog);
     if (!hasOtherOpenModal(dialog)) document.body?.classList?.remove('has-modal-depth');
     finish();
     return;
   }
   if (dialogClosing) return;
+  const hadActiveAnim = activeAnims.has(dialog);
   const visualRect = dialog.getBoundingClientRect();
-  const visualOpacity = opacityOf(dialog), partOpacities = [opacityOf(body), opacityOf(foot)];
-  for (const part of [dialog, body, foot]) cancelMotion(part);
+  const visualOpacity = opacityOf(dialog);
+  cancelMotion(dialog);
   const restRect = dialog.getBoundingClientRect();
-  const startTransform = visualRect.width > 0 && restRect.width > 0 ? rectTransform(restRect, visualRect) : 'translate3d(0, 0, 0) scale(1, 1)';
+  const interrupted = hadActiveAnim || (restRect.width > 0 && Math.abs(visualRect.width - restRect.width) > 0.5) || visualOpacity < 0.99;
+  const startTransform = interrupted && visualRect.width > 0 && restRect.width > 0
+    ? rectTransform(restRect, visualRect)
+    : 'translate3d(0, 0, 0) scale(1, 1)';
   const cardRect = returnCard?.isConnected ? returnCard.getBoundingClientRect() : null;
   const openSpan = cardRect ? Math.max(1, restRect.width - cardRect.width) : 1;
-  const progress = cardRect ? Math.max(0.35, Math.min(1, (visualRect.width - cardRect.width) / openSpan)) : 1;
-  const duration = reducedMotion() ? 130 : Math.round(185 * progress);
+  const sizeRatio = cardRect && restRect.width > 0 ? (visualRect.width - cardRect.width) / openSpan : 1;
+  const progress = interrupted ? Math.max(0.35, Math.min(1, Math.min(visualOpacity, sizeRatio > 0 ? sizeRatio : visualOpacity))) : 1;
+  const duration = reducedMotion() ? 120 : Math.round(145 * progress);
   dialogClosing = true;
   notifyHostModalState();
   if (!hasOtherOpenModal(dialog)) document.body?.classList?.remove('has-modal-depth');
@@ -279,10 +294,12 @@ function closeModelDialog({immediate = false, restoreFocus = true} = {}) {
     runMotion(dialog, [{opacity: visualOpacity}, {opacity: 0}], {duration, easing: 'ease-out', onFinish: finish});
     return;
   }
-  [body, foot].forEach((part, i) => runMotion(part, [{opacity: partOpacities[i]}, {opacity: 0}], {duration: Math.round(duration * 0.45)}));
+  const endTransform = cardRect && restRect.width > 0
+    ? anchoredModalTransform(restRect, cardRect, {scale: 0.955})
+    : 'translate3d(0px, 6px, 0) scale(0.96, 0.96)';
   runMotion(dialog, [
-    {transform: startTransform, opacity: visualOpacity, borderRadius: '14px'},
-    {transform: cardRect && restRect.width > 0 ? rectTransform(restRect, cardRect) : 'scale(0.95)', opacity: 0, borderRadius: '9.5px'},
+    {transform: startTransform, opacity: visualOpacity},
+    {transform: endTransform, opacity: 0},
   ], {duration, onFinish: finish});
 }
 
@@ -323,32 +340,35 @@ function openAnchoredDialog(dialog, anchorEl = null, {keyboard = false} = {}) {
   if (!dialog) return;
   const pendingClose = closingDialogs.get(dialog);
   const resumeRect = pendingClose && typeof dialog.getBoundingClientRect === 'function' ? dialog.getBoundingClientRect() : null;
-  const resumeOpacity = pendingClose ? opacityOf(dialog) : 1;
+  const resumeOpacity = pendingClose ? opacityOf(dialog) : 0;
   pendingClose?.abortClose();
   anchoredDialogs.set(dialog, {anchorEl});
-  const originRect = resumeRect || (!dialog.open && anchorEl?.isConnected && typeof anchorEl.getBoundingClientRect === 'function' ? anchorEl.getBoundingClientRect() : null);
-  if (!dialog.open) dialog.showModal();
+  const anchorRect = !resumeRect && !dialog.open && anchorEl?.isConnected && typeof anchorEl.getBoundingClientRect === 'function' ? anchorEl.getBoundingClientRect() : null;
+  const wasOpen = Boolean(dialog.open);
+  if (!wasOpen) dialog.showModal();
+  const body = dialog.querySelector?.('.modal-body');
+  if (!wasOpen && !resumeRect) {
+    dialog.scrollTop = 0;
+    if (body) body.scrollTop = 0;
+  }
   document.body?.classList?.add('has-modal-depth');
   notifyHostModalState();
   if (typeof dialog.animate !== 'function') return;
-  const head = dialog.querySelector?.('.modal-head'), body = dialog.querySelector?.('.modal-body'), foot = dialog.querySelector?.('.modal-foot');
   if (reducedMotion()) {
-    runMotion(dialog, [{opacity: 0}, {opacity: 1}], {duration: 135, easing: 'ease-out'});
+    runMotion(dialog, [{opacity: 0}, {opacity: 1}], {duration: 120, easing: 'ease-out'});
     return;
   }
   const restRect = dialog.getBoundingClientRect();
-  if (!originRect || originRect.width <= 0 || restRect.width <= 0) return;
-  const duration = keyboard ? 140 : 185;
+  if (restRect.width <= 0) return;
+  if (!resumeRect && !anchorRect) return;
+  const duration = keyboard ? 130 : 165;
+  const fromTransform = resumeRect && resumeRect.width > 0
+    ? rectTransform(restRect, resumeRect)
+    : anchoredModalTransform(restRect, anchorRect, {scale: 0.95});
   runMotion(dialog, [
-    {transform: rectTransform(restRect, originRect), opacity: resumeRect ? resumeOpacity : 1, borderRadius: '6.5px'},
-    {transform: 'translate3d(0, 0, 0) scale(1, 1)', opacity: 1, borderRadius: '14px'},
+    {transform: fromTransform, opacity: resumeRect ? resumeOpacity : 0},
+    {transform: 'translate3d(0, 0, 0) scale(1, 1)', opacity: 1},
   ], {duration});
-  if (!resumeRect) {
-    if (head) runMotion(head, [{opacity: 0}, {opacity: 0, offset: 0.34}, {opacity: 1}], {duration});
-    for (const part of [body, foot]) {
-      if (part) runMotion(part, [{opacity: 0}, {opacity: 0, offset: 0.45}, {opacity: 1}], {duration});
-    }
-  }
 }
 
 function closeAnchoredDialog(dialog, returnValue = '', {immediate = false, restoreFocus = true, focusTarget = null} = {}) {
@@ -359,8 +379,6 @@ function closeAnchoredDialog(dialog, returnValue = '', {immediate = false, resto
   }
   if (closingDialogs.has(dialog) && !immediate) return;
   const anchorEl = anchoredDialogs.get(dialog)?.anchorEl || null;
-  const head = dialog.querySelector?.('.modal-head'), body = dialog.querySelector?.('.modal-body'), foot = dialog.querySelector?.('.modal-foot');
-  const parts = [dialog, head, body, foot].filter(Boolean);
   const finish = () => {
     closingDialogs.delete(dialog);
     if (dialog.open) dialog.close(returnValue);
@@ -369,23 +387,27 @@ function closeAnchoredDialog(dialog, returnValue = '', {immediate = false, resto
     if (target?.isConnected && !target.disabled) target.focus?.({preventScroll: true});
   };
   if (immediate || typeof dialog.animate !== 'function' || typeof dialog.getBoundingClientRect !== 'function') {
-    for (const part of parts) cancelMotion(part);
+    cancelMotion(dialog);
     if (!hasOtherOpenModal(dialog)) document.body?.classList?.remove('has-modal-depth');
     finish();
     return;
   }
+  const hadActiveAnim = activeAnims.has(dialog);
   const visualRect = dialog.getBoundingClientRect(), visualOp = opacityOf(dialog);
-  const partOps = [head, body, foot].map(opacityOf);
-  for (const part of parts) cancelMotion(part);
+  cancelMotion(dialog);
   const restRect = dialog.getBoundingClientRect();
   const anchorRect = anchorEl?.isConnected && typeof anchorEl.getBoundingClientRect === 'function' ? anchorEl.getBoundingClientRect() : null;
-  const startTransform = visualRect.width > 0 && restRect.width > 0 ? rectTransform(restRect, visualRect) : 'translate3d(0, 0, 0) scale(1, 1)';
+  const interrupted = hadActiveAnim || (restRect.width > 0 && Math.abs(visualRect.width - restRect.width) > 0.5) || visualOp < 0.99;
+  const startTransform = interrupted && visualRect.width > 0 && restRect.width > 0
+    ? rectTransform(restRect, visualRect)
+    : 'translate3d(0, 0, 0) scale(1, 1)';
   const span = anchorRect ? Math.max(1, restRect.width - anchorRect.width) : 1;
-  const progress = anchorRect && visualRect.width > 0 ? Math.max(0.35, Math.min(1, (visualRect.width - anchorRect.width) / span)) : 1;
-  const duration = reducedMotion() ? 125 : Math.round((returnValue === 'accept' ? 115 : 145) * progress);
+  const sizeRatio = anchorRect && visualRect.width > 0 ? (visualRect.width - anchorRect.width) / span : 1;
+  const progress = interrupted ? Math.max(0.35, Math.min(1, Math.min(visualOp, sizeRatio > 0 ? sizeRatio : visualOp))) : 1;
+  const duration = reducedMotion() ? 115 : Math.round((returnValue === 'accept' ? 110 : 135) * progress);
   const token = {abortClose() {
     closingDialogs.delete(dialog);
-    for (const part of parts) cancelMotion(part);
+    cancelMotion(dialog);
   }};
   closingDialogs.set(dialog, token);
   notifyHostModalState();
@@ -395,12 +417,12 @@ function closeAnchoredDialog(dialog, returnValue = '', {immediate = false, resto
     runMotion(dialog, [{opacity: visualOp}, {opacity: 0}], {duration, easing: 'ease-out', onFinish});
     return;
   }
-  [head, body, foot].forEach((part, idx) => {
-    if (part) runMotion(part, [{opacity: partOps[idx]}, {opacity: 0}], {duration: Math.round(duration * 0.45)});
-  });
+  const endTransform = anchorRect && anchorRect.width > 0 && restRect.width > 0
+    ? anchoredModalTransform(restRect, anchorRect, {scale: 0.95})
+    : 'translate3d(0px, 6px, 0) scale(0.96, 0.96)';
   runMotion(dialog, [
-    {transform: startTransform, opacity: visualOp, borderRadius: '14px'},
-    {transform: anchorRect && anchorRect.width > 0 && restRect.width > 0 ? rectTransform(restRect, anchorRect) : 'scale(0.95)', opacity: 0, borderRadius: '6.5px'},
+    {transform: startTransform, opacity: visualOp},
+    {transform: endTransform, opacity: 0},
   ], {duration, onFinish});
 }
 
@@ -842,18 +864,21 @@ function renderModels({animate = false, animateTabs = false, keyboard = false, m
   let restoreFocusKey = '';
   let restoreOrderOffset = '';
   const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
+  // Read every visual rect before cancelling any motion so layout is resolved once.
   for (const oldCard of existingCards) {
     const k = oldCard.dataset?.modelKey;
     if (!k) continue;
     prevNodes.set(k, oldCard);
-    if (animate && typeof oldCard.getBoundingClientRect === 'function') {
-      prevRects.set(k, oldCard.getBoundingClientRect());
-      cancelMotion(oldCard);
-      oldCard.classList.remove('is-moving');
-    }
+    if (animate && typeof oldCard.getBoundingClientRect === 'function') prevRects.set(k, oldCard.getBoundingClientRect());
     if (activeEl && (oldCard === activeEl || oldCard.contains?.(activeEl))) {
       restoreFocusKey = k;
       restoreOrderOffset = activeEl.dataset?.orderOffset || '';
+    }
+  }
+  if (animate) {
+    for (const oldCard of prevNodes.values()) {
+      cancelMotion(oldCard);
+      oldCard.classList.remove('is-moving');
     }
   }
 
@@ -1019,35 +1044,43 @@ function renderModels({animate = false, animateTabs = false, keyboard = false, m
       }
     }
     if (animate && !reducedMotion()) {
-      let enterIdx = 0;
-      for (const card of nextNodes) {
-        if (typeof card.getBoundingClientRect !== 'function') continue;
-        const key = card.dataset.modelKey;
-        const prev = prevRects.get(key);
-        if (prev) {
-          const next = card.getBoundingClientRect();
-          const dx = prev.left - next.left;
-          const dy = prev.top - next.top;
-          if (Math.abs(dx) > 0.5 || Math.abs(dy) > 0.5) {
-            cancelMotion(card);
-            card.classList.remove('is-moving');
-            if (key === movedKey) card.classList.add('is-moving');
-            runMotion(card, gridMoveFrames(dx, dy), {
-              duration: Math.abs(dx) > 24 && Math.abs(dy) > 24 ? 230 : 220,
-              onSettled: () => card.classList.remove('is-moving'),
-            });
+      if (nextNodes.length <= 36) {
+        // Batch all layout reads strictly before any animation/class writes to avoid layout thrashing.
+        const measuredMoves = [];
+        const enteringCards = [];
+        for (const card of nextNodes) {
+          if (typeof card.getBoundingClientRect !== 'function') continue;
+          const key = card.dataset.modelKey;
+          const prev = prevRects.get(key);
+          if (prev) {
+            const next = card.getBoundingClientRect();
+            const dx = prev.left - next.left;
+            const dy = prev.top - next.top;
+            if (Math.abs(dx) > 0.5 || Math.abs(dy) > 0.5) measuredMoves.push({card, key, dx, dy});
+          } else if (prevRects.size > 0 && enteringCards.length < 10) {
+            enteringCards.push(card);
           }
-        } else if (prevRects.size > 0 && enterIdx < 10) {
-          const delayMs = enterIdx * 18;
-          enterIdx++;
+        }
+        for (const {card, key, dx, dy} of measuredMoves) {
+          cancelMotion(card);
+          card.classList.remove('is-moving');
+          if (key === movedKey) card.classList.add('is-moving');
+          runMotion(card, gridMoveFrames(dx, dy), {
+            duration: Math.abs(dx) > 24 && Math.abs(dy) > 24 ? 195 : 185,
+            onSettled: () => card.classList.remove('is-moving'),
+          });
+        }
+        enteringCards.forEach((card, enterIdx) => {
           cancelMotion(card);
           if (typeof card.animate === 'function') {
             runMotion(card, [
-              {opacity: 0, transform: 'translate3d(0, 7px, 0) scale(0.985)'},
+              {opacity: 0, transform: 'translate3d(0, 6px, 0) scale(0.985)'},
               {opacity: 1, transform: 'translate3d(0, 0, 0) scale(1)'},
-            ], {duration: 185, delay: delayMs});
+            ], {duration: 165, delay: enterIdx * 14});
           }
-        }
+        });
+      } else if (typeof list.animate === 'function') {
+        runMotion(list, [{opacity: 0.72}, {opacity: 1}], {duration: 120, easing: 'ease-out'});
       }
     }
   }
@@ -1420,15 +1453,13 @@ function openModel(m, triggerCard = null) {
   dialogOriginKey = `${m.providerId}::${m.alias}`;
   const dialog = $('modelDialog');
   const resumeRect = dialog.open && dialogClosing ? dialog.getBoundingClientRect() : null;
-  const resumeOpacity = resumeRect && typeof getComputedStyle === 'function' ? Number(getComputedStyle(dialog).opacity || 1) : 1;
+  const resumeOpacity = resumeRect ? opacityOf(dialog) : 0;
   if (dialogClosing) {
     cancelMotion(dialog);
-    cancelMotion(dialog.querySelector?.('.modal-body'));
-    cancelMotion(dialog.querySelector?.('.modal-foot'));
     dialogClosing = false;
   }
   const sourceEl = triggerCard || findCardByKey(dialogOriginKey);
-  const originRect = resumeRect || (!dialog.open && sourceEl && typeof sourceEl.getBoundingClientRect === 'function' ? sourceEl.getBoundingClientRect() : null);
+  const cardRect = !resumeRect && !dialog.open && sourceEl && typeof sourceEl.getBoundingClientRect === 'function' ? sourceEl.getBoundingClientRect() : null;
   $('dialogModel').textContent = m.displayName || m.model;
   $('displayName').value = m.displayName || '';
   $('apiProtocol').value = clientProtocol(m);
@@ -1459,36 +1490,49 @@ function openModel(m, triggerCard = null) {
   $('probeResult').className = 'probe-status idle';
   $('paramWarning').textContent = '支持 parallel_tool_calls / verbosity / thinking / extra_body 等；禁止覆盖 model / messages / 鉴权与保留字段。';
   $('advancedSection').open = updateAdvancedBadge();
-  if (!$('modelDialog').open) $('modelDialog').showModal();
+  const wasModelDialogOpen = Boolean($('modelDialog').open);
+  if (!wasModelDialogOpen) $('modelDialog').showModal();
+  if (!wasModelDialogOpen && !resumeRect) {
+    $('modelDialog').scrollTop = 0;
+    const modalBody = $('modelDialog').querySelector?.('.modal-body');
+    if (modalBody) modalBody.scrollTop = 0;
+  }
   document.body?.classList?.add('has-modal-depth');
   notifyHostModalState();
   if (reducedMotion()) {
-    runMotion($('modelDialog'), [{opacity: 0}, {opacity: 1}], {duration: 135, easing: 'ease-out'});
-  } else if (originRect && originRect.width > 0 && typeof $('modelDialog').getBoundingClientRect === 'function') {
+    runMotion($('modelDialog'), [{opacity: 0}, {opacity: 1}], {duration: 120, easing: 'ease-out'});
+  } else if ((resumeRect || cardRect) && typeof $('modelDialog').getBoundingClientRect === 'function') {
     const targetRect = $('modelDialog').getBoundingClientRect();
     if (targetRect.width > 0 && targetRect.height > 0) {
-      const dx = originRect.left + originRect.width / 2 - (targetRect.left + targetRect.width / 2);
-      const dy = originRect.top + originRect.height / 2 - (targetRect.top + targetRect.height / 2);
-      const sx = Math.max(0.38, Math.min(0.96, originRect.width / targetRect.width));
-      const sy = Math.max(0.20, Math.min(0.92, originRect.height / targetRect.height));
+      const fromTransform = resumeRect && resumeRect.width > 0
+        ? rectTransform(targetRect, resumeRect)
+        : anchoredModalTransform(targetRect, cardRect, {scale: 0.955});
       runMotion(
         $('modelDialog'),
         [
-          {transform: rectTransform(targetRect, originRect), opacity: resumeOpacity, borderRadius: '9.5px'},
-          {transform: 'translate3d(0, 0, 0) scale(1, 1)', opacity: 1, borderRadius: '14px'},
+          {transform: fromTransform, opacity: resumeRect ? resumeOpacity : 0},
+          {transform: 'translate3d(0, 0, 0) scale(1, 1)', opacity: 1},
         ],
-        {duration: 235},
+        {duration: 175},
       );
-      for (const part of [$('modelDialog').querySelector?.('.modal-body'), $('modelDialog').querySelector?.('.modal-foot')]) {
-        runMotion(part, [{opacity: 0}, {opacity: 0, offset: 0.45}, {opacity: 1}], {duration: 235});
-      }
     }
   }
 }
 
 $('advancedSection').querySelector('summary')?.addEventListener('click', e => {
   e.preventDefault();
-  toggleDrawer($('advancedSection'), !isDrawerLogicallyOpen($('advancedSection')), {animate: true, radius: '10px'});
+  const details = $('advancedSection');
+  const nextOpen = !details.open;
+  details.open = nextOpen;
+  if (nextOpen && !reducedMotion()) {
+    const content = details.querySelector?.(':scope > .adv-content');
+    if (content) {
+      runMotion(content, [
+        {opacity: 0, transform: 'translate3d(0, -4px, 0)'},
+        {opacity: 1, transform: 'translate3d(0, 0, 0)'},
+      ], {duration: 145});
+    }
+  }
 });
 
 $('contextPresets').addEventListener('click', e => {

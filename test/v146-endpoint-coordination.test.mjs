@@ -117,7 +117,11 @@ function makeFixture({
         const p = JSON.parse(init.body);
         s.pins.push(p.modelEnum);
         await onPin?.(s);
-        return Response.json({external: p.modelEnum === 2200, modelId: p.modelEnum === 2200 ? p.modelId : null});
+        return Response.json({
+          external: p.modelEnum === 2200 || p.executionModelEnum === 2200,
+          modelId: p.modelEnum === 2200 ? p.modelId : null,
+          executionModelId: p.executionModelEnum === 2200 ? p.executionModelId : null,
+        });
       }
       if (path.endsWith('/health')) return Response.json({ok: true});
       throw new Error('Unexpected mock operation: ' + path);
@@ -165,7 +169,7 @@ test('F1: catalogue read failure on secondary send blocks B without switching ac
 
   // Expire 2.5s confirmation window while A is still running (status=2) and inject catalogue failure for B:
   s.failRead = true;
-  hooks.lastExternalSendAt = hooks.lastEndpointAssertAt = Date.now() - 5000;
+  hooks.lastExternalSendAt = hooks.lastEndpointAssertAt = Date.now() - 65000;
   await assert.rejects(send(B), /offline catalogue unavailable/);
   assert.deepEqual(s.sends, ['local'], 'B must not dispatch');
   assert.equal(hooks.hasRunningExternalCascade(), true);
@@ -318,7 +322,7 @@ test('R2: a separate refresh during catalogue sync survives the setter echo and 
     assert.deepEqual(f.s.sends,['local']);
     assert.equal(proxy.hasPendingClobber(),false);
     assert.equal(f.s.sets.length,2);
-    const dirty=makeFixture({proxy,url:proxy.url,onRead:async s=>{await load();s.actual=official;}});
+    const dirty=makeFixture({proxy,url:proxy.url,onSet:load,onRead:async s=>{await load();s.actual=official;}});
     try {
       dirty.hooks.lastEndpointAssertAt=0;
       await assert.rejects(dirty.send(B),/持续变化|通道已变化/);
@@ -326,6 +330,65 @@ test('R2: a separate refresh during catalogue sync survives the setter echo and 
       assert.equal(proxy.hasPendingClobber(),true);
     } finally {dirty.hooks.dispose()}
   } finally {f.hooks.dispose();await proxy.close();upstream.closeAllConnections();await new Promise(r=>upstream.close(r))}
+});
+
+test('real-host async loadCodeAssist echo completing during getCascadeModelConfigData after fast setCloudCodeURL return dispatches on first attempt', async () => {
+  const upstream = createServer((req, res) => { req.resume(); res.end('{}'); });
+  await new Promise(r => upstream.listen(0, '127.0.0.1', r));
+  let clobberNotices = 0;
+  const proxy = await startNativeProxy({
+    upstream: `http://127.0.0.1:${upstream.address().port}`,
+    onAuthEndpointClobber: () => { clobberNotices++; },
+  });
+  try {
+    let inFlightAsyncEcho = null;
+    const f = makeFixture({
+      proxy,
+      url: proxy.url,
+      parked: true,
+      onSet: async url => {
+        if (url === proxy.url) {
+          // Real language_server SetCloudCodeURL returns in ~15ms while its background
+          // ValidateAndOnboardAccount (/v1internal:loadCodeAssist) finishes ~1.5s later
+          // inside GetCascadeModelConfigData before /v1internal:fetchAvailableModels.
+          inFlightAsyncEcho = (async () => {
+            await new Promise(r => setTimeout(r, 15));
+            const r = await fetch(proxy.url + '/v1internal:loadCodeAssist', {method: 'POST', body: '{}'});
+            assert.equal(r.status, 200);
+            await r.text();
+            await tick();
+          })();
+        }
+      },
+      onRead: async () => {
+        if (inFlightAsyncEcho) {
+          await inFlightAsyncEcho;
+          inFlightAsyncEcho = null;
+        }
+      },
+    });
+    try {
+      await f.send(A);
+      assert.deepEqual(f.s.sends, ['local']);
+      assert.deepEqual(f.s.sets, ['local'], 'must succeed on first attempt without retry loop');
+      assert.equal(proxy.clobberSeq(), 0);
+      assert.equal(proxy.hasPendingClobber(), false);
+      assert.equal(clobberNotices, 0);
+
+      // Background reassertNativeEndpoint with the same async echo timing also confirms cleanly:
+      f.hooks.endpointStale = true;
+      assert.equal(await f.hooks.reassertNativeEndpoint(), true);
+      assert.equal(proxy.clobberSeq(), 0);
+      assert.equal(proxy.hasPendingClobber(), false);
+      assert.equal(clobberNotices, 0);
+    } finally {
+      f.hooks.dispose();
+    }
+  } finally {
+    await proxy.close();
+    upstream.closeAllConnections();
+    await new Promise(r => upstream.close(r));
+  }
 });
 
 function delayedSetter() {
@@ -364,7 +427,7 @@ test('R3: manager pause drains a timed-out setter before reporting recovery', as
 test('R3: unresolved writes prevent a successful detach and an old hook cannot park its replacement', async () => {
   const {f,mgr,started,release,expire}=delayedSetter();
   mgr.schedule();const run=mgr.run();await started.wait;
-  const pause=mgr.detach();expire(4000);await run;await tick();expire(5000);
+  const pause=mgr.detach();expire(4000);await run;await tick();expire(20000);
   await assert.rejects(pause,/endpoint-drain/);
   assert.equal(mgr.runtime.nativeState.attached,true);assert.equal(f.hooks.disposed,false);
   f.hooks.dispose();
@@ -628,4 +691,164 @@ test('F6 & F7: idle same-ID planner change switches back to official with new pi
   assert.equal(outerCalls, 2);
   w.hooks.dispose();
   assert.equal(w.client.getAuthStatus, preexisting);
+});
+
+test('concurrent background auth reassertions across two windows serialize on write-begin and unexpanded Orchestrator enum resolves external role prefs', async () => {
+  const upstream = createServer((req, res) => { req.resume(); res.end('{}'); });
+  await new Promise(r => upstream.listen(0, '127.0.0.1', r));
+  const proxy = await startNativeProxy({upstream: `http://127.0.0.1:${upstream.address().port}`});
+  try {
+    const sharedTransport = testTransport(proxy.url, official, {proxy, initial: proxy.url});
+    const firstStarted = gate(), releaseFirst = gate();
+    const w1 = makeFixture({
+      url: proxy.url,
+      proxy,
+      onSet: async () => { firstStarted.resolve(); await releaseFirst.wait; },
+    });
+    const w2 = makeFixture({url: proxy.url, proxy});
+    // Point both windows at the same daemon transport coordinator:
+    w1.hooks.url = w2.hooks.url = 'http://127.0.0.1:2';
+    w1.host.fetch = w2.host.fetch = async (path, init) => {
+      if (path.endsWith('/health')) return Response.json({ok: true});
+      if (path.includes('/native-transport-')) return sharedTransport(path, init);
+      throw new Error('Unexpected path: ' + path);
+    };
+
+    const p1 = w1.hooks.reassertNativeEndpoint();
+    await firstStarted.wait;
+    const p2 = w2.hooks.reassertNativeEndpoint();
+    await new Promise(r => setTimeout(r, 40));
+    releaseFirst.resolve();
+    const [ok1, ok2] = await Promise.all([p1, p2]);
+    assert.equal(ok1, true);
+    assert.equal(ok2, true, 'second window must wait for write-begin rather than failing with 409');
+    w1.hooks.dispose();
+    w2.hooks.dispose();
+
+    // Unexpanded Orchestrator enum (1667) with external executor in prefsProvider activates local route:
+    const orch = makeFixture({
+      parked: true,
+      prefsProvider: {
+        getState: () => ({
+          getPrefValue: k => (k === 'orchestratorExecutorModel' ? 2200 : k === 'orchestratorModel' ? 1400 : 0),
+        }),
+      },
+    });
+    // Inject prefsProvider on installed hook state:
+    orch.hooks.prefsProvider = {
+      getState: () => ({
+        getPrefValue: k => (k === 'orchestratorExecutorModel' ? 2200 : k === 'orchestratorModel' ? 1400 : 0),
+      }),
+    };
+    await orch.client.startCascade({cascadeId: A, cascadeConfig: {plannerConfig: {planModel: 1667}}});
+    assert.deepEqual(orch.s.sends, ['local']);
+    orch.hooks.dispose();
+  } finally {
+    await proxy.close();
+    upstream.closeAllConnections();
+    await new Promise(r => upstream.close(r));
+  }
+});
+
+test('R1: callers that give up while queued never receive an orphan write window or lease, and write-begin queueing stays under the renderer timeout', async () => {
+  let writing = false, begun = 0, now = 1_000_000;
+  const proxy = {
+    url: local,
+    beginEndpointWrite() { begun++; if (writing) throw Error('模型通道正在更新，请稍后发送'); writing = true; return {writeId: 'w', clobberSeq: 0}; },
+    endEndpointWrite() { writing = false; return true; },
+    writeInProgress: () => writing,
+    clobberSeq: () => 0, hasPendingClobber: () => false, acknowledgeClobber: () => true,
+  };
+  const res = {destroyed: false};
+  const clock = {now: () => now};
+  // Fake clock: each 25ms poll advances time; an optional hook fires mid-queue.
+  let onPoll = null;
+  const fakeWait = async ms => { now += ms; await onPoll?.(); };
+  const t = testTransport(local, official, {proxy});
+  // testTransport installs real wait/res defaults; swap in the controlled ones.
+  Object.assign(t.ctx, {res, Date: clock, wait: fakeWait});
+  const call = (action, data = {}) => t('/api/native-transport-' + action, {body: JSON.stringify(data)});
+
+  // 1. Another window holds the write; this caller times out (socket closes) while queued.
+  writing = true;
+  onPoll = () => { if (now - 1_000_000 >= 1000) { res.destroyed = true; writing = false; } };
+  await assert.rejects(call('write-begin'), /Unexpected transport operation/);
+  assert.equal(begun, 0, 'aborted caller must not open a write window');
+  assert.equal(writing, false);
+
+  // 2. A live caller queues at most 4s (renderer RPC timeout is 5s), then fails closed.
+  res.destroyed = false; writing = true; onPoll = null;
+  const startedAt = now;
+  await assert.rejects(call('write-begin'), /正在更新/);
+  assert.ok(now - startedAt <= 4025, `queued ${now - startedAt}ms`);
+
+  // 3. transport-begin: a caller that left while waiting does not leave a 30s lease behind.
+  writing = true;
+  onPoll = () => { res.destroyed = true; writing = false; };
+  await assert.rejects(call('begin'), /Unexpected transport operation/);
+  assert.equal(t.ctx.transportLeases.size, 0);
+
+  // Positive control: a connected caller still gets its lease.
+  res.destroyed = false; onPoll = null;
+  const lease = await (await call('begin')).json();
+  assert.equal(typeof lease.lease, 'string');
+  assert.equal(t.ctx.transportLeases.size, 1);
+});
+
+test('R2: apply keeps refresh signals observed mid-apply unless every window parked official', () => {
+  const applyCode = sliceManager('async function apply()', 'async function detach()');
+  assert.match(applyCode, /if \(hookRes\.some\(h => h\.needsActivation\)\) reassertPending = true;/);
+  assert.doesNotMatch(applyCode, /reassertPending = hookRes\.some/);
+  assert.match(applyCode, /!reassertPending && nativeState\.parkedOfficial\) proxy\.acknowledgeClobber/);
+});
+
+test('reuse window: recent local generate traffic for the same session skips re-assert, while other sessions, clobbers and aged evidence still re-assert', async () => {
+  const upstream = createServer((req, res) => { req.resume(); res.end('{}'); });
+  await new Promise(r => upstream.listen(0, '127.0.0.1', r));
+  const proxy = await startNativeProxy({upstream: `http://127.0.0.1:${upstream.address().port}`});
+  const f = makeFixture({url: proxy.url, proxy});
+  const generate = async cid => {
+    const r = await fetch(proxy.url + '/v1internal:streamGenerateContent', {
+      method: 'POST', body: JSON.stringify({model: 'official-model', request: {sessionId: f.hooks.hashCascadeId(cid)}}),
+    });
+    await r.text();
+    await tick();
+  };
+  const age = () => { f.hooks.lastEndpointAssertAt = Date.now() - 120000; };
+  try {
+    // Negative control: no assert and no traffic inside the window -> re-assert.
+    age(); await f.send(A);
+    assert.equal(f.s.sets.length, 1);
+
+    // This session's generate just reached the local endpoint -> reuse without a new set.
+    age(); await generate(A); await f.send(A);
+    assert.equal(f.s.sets.length, 1, 'fresh same-session traffic proves the endpoint is still local');
+    assert.deepEqual(f.s.sends, ['local', 'local']);
+
+    // Traffic from another session is not evidence for this one.
+    age(); await f.send(B);
+    assert.equal(f.s.sets.length, 2);
+
+    // A clobber after the traffic overrides the evidence.
+    age(); await generate(A);
+    const r = await fetch(proxy.url + '/v1internal:loadCodeAssist', {method: 'POST', body: '{}'});
+    await r.text(); await tick();
+    assert.equal(proxy.hasPendingClobber(), true);
+    await f.send(A);
+    assert.equal(f.s.sets.length, 3, 'clobber signal forces an immediate re-assert');
+
+    // Evidence older than the window no longer counts.
+    age(); await generate(A);
+    const realAgo = proxy.sessionSeenAgo.bind(proxy);
+    proxy.sessionSeenAgo = id => realAgo(id) + 61000;
+    await f.send(A);
+    assert.equal(f.s.sets.length, 4);
+    proxy.sessionSeenAgo = realAgo;
+    assert.deepEqual(f.s.sends, ['local', 'local', 'local', 'local', 'local']);
+  } finally {
+    f.hooks.dispose();
+    await proxy.close();
+    upstream.closeAllConnections();
+    await new Promise(r => upstream.close(r));
+  }
 });

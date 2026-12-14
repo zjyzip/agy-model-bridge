@@ -170,6 +170,8 @@ if (isMainModule) {
             } else if (confirmed > 0 && proxy.acknowledgeClobber(seqBefore)) {
               sharedEndpoint = proxy.url;
               nativeState = {...nativeState, parkedOfficial: false, maintenanceWarning: ''};
+            } else if (confirmed === 0 && proxy.acknowledgeClobber(seqBefore)) {
+              nativeState = {...nativeState, maintenanceWarning: ''};
             }
           } catch {
             if (scheduledEpoch === reassertEpoch) {
@@ -225,7 +227,6 @@ if (isMainModule) {
       busy = true;
       let endpointApplied = false;
       await cancelEndpointReassert();
-      const applySeq = proxy.clobberSeq();
       try {
         const {externalIds: expectedIds, executorIds, plannerIds} = resolveRoleModelIds(selected);
         const allowPark = proxy.activeExternalStreams() === 0 && Date.now() - proxy.lastExternalAt() > 2000;
@@ -267,7 +268,8 @@ if (isMainModule) {
           pages: result.pages.map(p => ({origin: p.origin, modelCount: p.modelCount, imported: p.imported, compatibility: p.compatibility})),
         };
         atomicJson(join(root, 'native-settings.json'), {enabled: true});
-        proxy.acknowledgeClobber(applySeq);
+        // Our own refresh echoes are harmless only when every window parked official.
+        if (!reassertPending && nativeState.parkedOfficial) proxy.acknowledgeClobber(proxy.clobberSeq());
         resetAutoRetry();
         return nativeState;
       } catch (e) {
@@ -389,12 +391,15 @@ if (isMainModule) {
             out = sessions.pin(data);
             break;
           case 'native-transport-begin': {
-            const deadline=Date.now()+2500;
+            const deadline=Date.now()+20000;
             while(!busy && (activeLeases() || proxy.writeInProgress()) && Date.now()<deadline) await wait(25);
             if(busy || activeLeases() || proxy.writeInProgress())return json(res,409,{error:'模型通道正在更新，请稍后发送'});
+            // The caller may have timed out while queued; never grant it an orphan lease.
+            if (res.destroyed || res.socket?.destroyed) return;
             const lease = randomBytes(16).toString('hex');
             transportLeases.set(lease, Date.now()+30000);
-            out = {lease, activeEndpoint:sharedEndpoint, endpointStale:proxy.hasPendingClobber(), clobberSeq:proxy.clobberSeq()};
+            const trafficAgeMs = typeof data.sessionHash === 'string' ? proxy.sessionSeenAgo?.(data.sessionHash) ?? null : null;
+            out = {lease, activeEndpoint:sharedEndpoint, endpointStale:proxy.hasPendingClobber(), clobberSeq:proxy.clobberSeq(), trafficAgeMs};
             break;
           }
           case 'native-transport-renew':
@@ -402,13 +407,21 @@ if (isMainModule) {
             if (transportLeases.has(data.lease)) transportLeases.set(data.lease, Date.now() + 30000);
             out = {renewed: transportLeases.has(data.lease)};
             break;
-          case 'native-transport-write-begin':
+          case 'native-transport-write-begin': {
+            // Must stay below the renderer's 5s transport RPC timeout.
+            const writeDeadline = Date.now() + 4000;
+            while (!busy && !data.lease && !activeLeases() && proxy.writeInProgress() && Date.now() < writeDeadline) {
+              await wait(25);
+            }
             activeLeases();
             if (busy || (data.lease ? !transportLeases.has(data.lease) : transportLeases.size > 0)) {
               throw new Error('模型通道正在更新，无法确认端点写入');
             }
+            // A caller that already gave up must not leave a write window open.
+            if (res.destroyed || res.socket?.destroyed) return;
             out = proxy.beginEndpointWrite();
             break;
+          }
           case 'native-transport-write-end': {
             const closed = proxy.endEndpointWrite(data.writeId, data.success === true);
             if (closed && data.success === true) sharedEndpoint = proxy.url;
@@ -422,6 +435,8 @@ if (isMainModule) {
             if (valid && data.confirmedSeq === seq && proxy.acknowledgeClobber(seq)) {
               sharedEndpoint = proxy.url;
               if (reassertTimer) { clearTimeout(reassertTimer); reassertTimer = null; }
+              // A send just verified the local route, so an earlier deferred background check is resolved.
+              if (nativeState.maintenanceWarning) nativeState = {...nativeState, maintenanceWarning: ''};
             }
             out = {valid, clobberSeq: seq, endpointStale: proxy.hasPendingClobber(), activeEndpoint: sharedEndpoint};
             break;

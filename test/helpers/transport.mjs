@@ -33,6 +33,7 @@ export function testTransport(nativeUrl, officialEndpoint, {proxy, initial = off
     json: (_res, status, body) => Response.json(body, {status}), res: {},
   });
   if (!('reassertTimer' in ctx)) Object.assign(ctx, {reassertTimer: null, clearTimeout});
+  if (!('nativeState' in ctx)) ctx.nativeState = {};
   const execute = runInNewContext(`(async(action,data)=>{let out;switch(action){${cases}}return out})`, ctx);
   const fetch = async (path, init) => {
     const result = await execute(path.split('/').at(-1), JSON.parse(init.body));
