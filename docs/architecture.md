@@ -10,7 +10,7 @@ Sidecar 提供管理界面代理并巡检后台版本。守护服务持有独立
 
 `sidebar.mjs` 与 `native-cdp.mjs` 在同一 CDP 连接中枚举顶层词法绑定（词法列表为空时从实际 React provider 闭包只读发现候选）并执行注入脚本。`native-renderer.mjs` 同时检查所供绑定和 window 的普通数据属性：slice 常为 `const` 或闭包局部变量，全局 provider 和辅助函数也可能是 `var` 或函数声明，不能只枚举其中一种。
 
-原生服务、Redux store 和偏好 provider 从 React provider 的能力定位。账号更新器要求唯一的 `userStatus` slice、reducer 及 `userStatus/setUserStatus` action；不向真实 store 提交试探动作。模型缓存按“包含模型读取与缓存时效逻辑的函数 → 同参缓存访问函数 → WeakMap”的关系定位，兼容空缓存，不执行找到的函数，也不删除仅因条目形状相似而匹配的其他缓存。Orchestrator provider 根据状态读写能力和明确的角色条目定位。
+原生服务、Redux store 和偏好 provider 从 React provider 的能力定位。账号更新器要求唯一的 `userStatus` slice、reducer 及 `userStatus/setUserStatus` action；不向真实 store 提交试探动作。闭包发现兼容双参数透明转发根 reducer 包装，沿捕获目标继续核对 Redux 契约；按 renderer 内实际函数身份去重，不能用 CDP objectId 或源码相同来替代身份判断。模型缓存按“包含模型读取与缓存时效逻辑的函数 → 同参缓存访问函数 → WeakMap”的关系定位，兼容空缓存，不执行找到的函数，也不删除仅因条目形状相似而匹配的其他缓存。Orchestrator provider 根据状态读写能力和明确的角色条目定位。
 
 刷新时清除已定位的模型缓存、读取目录，再以独立 payload 对原生 reducer 预检。2.37.0 的 reducer 会复用内容相同的状态、补写符号字段，并可能冻结输入，预检对象不能随后复用于 dispatch。提交前后都检查账号字段引用、内容及目录 ID 顺序。暂停先恢复各窗口官方端点，再清理模型目录与本地角色扩展；目录定位失败不会阻止此前的端点恢复，清理未完成会报告错误。
 

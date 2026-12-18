@@ -11,7 +11,7 @@
 
 ## 运行时能力契约
 
-[sidebar.mjs](../lib/sidebar.mjs) 从 CDP 枚举中先筛选 `127.0.0.1` 上的 HTTP / HTTPS 页面，再通过非空的页面运行时版本标记与 Antigravity 原生侧栏 selector（或已安装的桥接运行时标记，以保障侧栏折叠或登出时的连接恢复）确认主窗口。普通本地网页、Sidecar 页面和其他非回环页面不会仅因本地地址而作为宿主 renderer。每个已确认窗口在同一 CDP 连接内枚举顶层词法绑定并执行脚本。若顶层词法列表为空，[native-cdp.mjs](../lib/native-cdp.mjs) 从实际 React provider 的只读函数闭包枚举候选，并通过 Redux root reducer 表定位被打包器 tree-shake 的 slice reducer；随后 [native-renderer.mjs](../lib/native-renderer.mjs) 仍对服务、slice、action、缓存及角色 provider 做语义验证。扫描全局属性时跳过访问器，不主动触发这些 getter。
+[sidebar.mjs](../lib/sidebar.mjs) 从 CDP 枚举中先筛选 `127.0.0.1` 上的 HTTP / HTTPS 页面，再通过非空的页面运行时版本标记与 Antigravity 原生侧栏 selector（或已安装的桥接运行时标记，以保障侧栏折叠或登出时的连接恢复）确认主窗口。普通本地网页、Sidecar 页面和其他非回环页面不会仅因本地地址而作为宿主 renderer。每个已确认窗口在同一 CDP 连接内枚举顶层词法绑定并执行脚本。若顶层词法列表为空，[native-cdp.mjs](../lib/native-cdp.mjs) 从实际 React provider 的只读函数闭包枚举候选，并通过 Redux root reducer 表定位被打包器 tree-shake 的 slice reducer。根 reducer 外层的双参数透明转发包装会沿闭包捕获的目标函数解析（最多三层），最终仍要求命中 Redux reducer 契约；不透明包装或循环不会执行试探调用。不同 CDP objectId 可能指向同一个函数，因此在 renderer 内按实际函数身份去重，存在不同 reducer 时仍拒绝挂载；随后 [native-renderer.mjs](../lib/native-renderer.mjs) 仍对服务、slice、action、缓存及角色 provider 做语义验证。扫描全局属性时跳过访问器，不主动触发这些 getter。
 
 | 能力 | 识别依据 | 缺失或歧义时的行为 |
 | --- | --- | --- |
@@ -111,8 +111,8 @@
 | `node test/live-official-audit.mjs --live-readonly` | 读取官方状态，执行暂停、挂载、重复挂载、再次暂停，最后恢复原开关；比较账号、权限、额度余额与上限、实验及角色状态，并核对空闲时钩子记录的端点 URL 与预期官方地址一致（`hookRecordedEndpointOnOfficialWhenIdle`），不发起模型生成；若检测到不一致将直接报错退出 |
 | `node test/live-native-smoke.mjs --live-paid` | 使用已保存的第三方模型验证真实生成与宿主工具流程，可能产生渠道费用 |
 
-实机只读审计会短暂切换挂载状态，应在没有活跃生成或待审批工具轮次时执行；其端点检查核对的是渲染层钩子记录值，无法独立读取 `language_server` 进程内部路由，也不模拟活动生成期内的后台认证刷新。动态额度重置时间与倒计时描述需与余额、上限分别判断。
+实机只读审计会短暂切换挂载状态，应在没有活跃生成或待审批工具轮次时执行；其端点检查核对的是渲染层钩子记录值，无法独立读取 `language_server` 进程内部路由，也不模拟活动生成期内的后台认证刷新。动态额度重置时间与倒计时描述需与余额、上限分别判断。部分宿主构建的 `remoteCascadeModelConfigOverride.clientModelConfigs[].quotaInfo.resetTime` 也包含动态时钟：无生成审计仅把其中格式有效的 `seconds` / `nanos` 变化单独记录在 `accountQuotaResetChangedFieldPaths`；字段删除、类型变化、余额、上限、模型权限和其他账号差异仍会失败。生产目录事务的账号引用与指纹检查保持精确比较，不排除这些字段。
 
-已确认的实机无生成审计基线涵盖 **Windows Antigravity 2.37.0–2.40.0**（覆盖 HTTPS 与 HTTP 两种主窗口协议，以及顶层词法与闭包两种定位路径），验证了目录挂载与重复挂载、空闲自动归位官方端点、暂停卸载恢复，以及保留最新 `quotaInfo` 下的额度余额与上限一致性。守护进程失联后的渲染层自愈、活动期认证刷新下的端点重申与多窗口并发协调由故障注入与离线回环模拟回归覆盖；真实长会话及工具往返表现仍以实际生成验证为准，不将已测版本的只读审计扩大为所有未来宿主版本或所有第三方上游模型的兼容保证。
+已确认的实机无生成审计基线涵盖 **Windows Antigravity 2.37.0–2.40.0 与 2.42.0**（`2.41.0` 经正常使用确认兼容，未单独归档只读审计；覆盖 HTTPS 与 HTTP 两种主窗口协议，以及顶层词法与闭包两种定位路径），验证了从空定位缓存重新发现、目录挂载与重复挂载、空闲自动归位官方端点、暂停卸载恢复，以及保留最新 `quotaInfo` 下的额度余额与上限一致性。守护进程失联后的渲染层自愈、活动期认证刷新下的端点重申与多窗口并发协调由故障注入与离线回环模拟回归覆盖；真实长会话及工具往返表现仍以实际生成验证为准，不将已测版本的只读审计扩大为所有未来宿主版本或所有第三方上游模型的兼容保证。
 
-若未来客户端将绑定隐藏到模块闭包、改写缓存结构、替换 React provider 层次或变更 RPC / slice 契约，需要依据实际结构适配；语义定位不保证任意内部重构都能自动兼容。
+若未来客户端继续改变闭包包装、改写缓存结构、替换 React provider 层次或变更 RPC / slice 契约，需要依据实际结构适配；语义定位不保证任意内部重构都能自动兼容。

@@ -11,6 +11,7 @@ import {root} from '../lib/store.mjs';
 import {resolveRoleModelIds} from '../lib/native-host.mjs';
 import {HOOK_VERSION} from '../lib/native-request-hooks.mjs';
 import {isUserStatusSlice,resolveModelCache,resolveRendererCapabilities} from '../lib/native-renderer.mjs';
+import {compareOfficialAccountSnapshots} from './helpers/official-audit.mjs';
 
 const rt = JSON.parse(readFileSync(join(root,'runtime.json'),'utf8'));
 const api = async action => {
@@ -87,6 +88,8 @@ try {
     .filter(({path})=>!/(^|\.)resetTime(\.|$)/.test(path)&&!/^quota\.groups\.\d+\.buckets\.\d+\.description$/.test(path))
     .map(x=>`${x.stage}:${x.path}`);
   const equalAll = key => [attached,reapplied,directAfter].every(x=>digest(x[key])===digest(directBefore[key]));
+  const accountComparisons = [attached,reapplied,directAfter].map(x=>compareOfficialAccountSnapshots(directBefore.account,x.account));
+  const storeComparisons = [attached,reapplied,directAfter].map(x=>compareOfficialAccountSnapshots(x.account,x.storeAccount));
   const officialRolesPreserved = attached.roleParsed && directBefore.roleParsed &&
     ['executors','orchestrators'].every(key=>JSON.stringify(attached.roleParsed[key].filter(id=>!id.startsWith('agy-native-')))===JSON.stringify(directBefore.roleParsed[key]));
   const authorizedRolesMatch = attached.roleParsed &&
@@ -97,8 +100,11 @@ try {
     officialModelGenerationCalls:counters.officialGenerations-requested.officialGenerations,
     thirdPartyRequests:counters.thirdPartyRequests-requested.thirdPartyRequests,
     originalEnableState:initiallyEnabled,
-    accountAndEntitlementsIdentical:equalAll('account'),
-    accountStoreMatchesOfficial:[attached,reapplied,directAfter].every(x=>digest(x.storeAccount)===digest(x.account)),
+    accountAndEntitlementsIdentical:accountComparisons.every(x=>x.stable.length===0),
+    accountStoreMatchesOfficial:storeComparisons.every(x=>x.stable.length===0),
+    accountChangedFieldPaths:[...new Set(accountComparisons.flatMap(x=>x.stable))],
+    accountStoreChangedFieldPaths:[...new Set(storeComparisons.flatMap(x=>x.stable))],
+    accountQuotaResetChangedFieldPaths:[...new Set([...accountComparisons,...storeComparisons].flatMap(x=>x.resetTimes))],
     officialModelPermissionsAndMetadataIdentical:equalAll('officialModels'),
     experimentConfigurationIdentical:equalAll('experiments'),
     experimentChangedFieldPaths:[...new Set([attached,reapplied,directAfter].flatMap(x=>changes(directBefore.experiments,x.experiments)))],
